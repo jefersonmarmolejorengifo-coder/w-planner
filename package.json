@@ -11,7 +11,8 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "test:sentry": "vitest run src/lib/sentry-privacidad.test.js"
   },
   "dependencies": {
     "@sentry/react": "10.78.0",

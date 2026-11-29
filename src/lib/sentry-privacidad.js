@@ -1,15 +1,17 @@
 const CONTEXTOS_PERMITIDOS = ['trace', 'runtime', 'os', 'browser']
-const CATEGORIAS_DESCARTADAS = new Set(['console', 'ui.input', 'ui.click'])
-const CATEGORIAS_CON_URL = new Set(['navigation', 'fetch', 'xhr'])
+const CATEGORIAS_DESCARTADAS = new Set(['console', 'ui.input'])
+const CATEGORIAS_CON_URL = new Set(['navigation', 'fetch', 'xhr', 'http'])
 const CAMPOS_URL = ['url', 'from', 'to']
 
-function redactarTexto(texto) {
+export function redactarTexto(texto) {
   if (typeof texto !== 'string') return texto
 
   return texto
     .replace(/[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/g, '[correo]')
+    .replace(/(?:\+57[ .-]?)?3\d{2}(?:[ .-]?\d{3})(?:[ .-]?\d{4})/g, '[numero]')
+    .replace(/\d{1,3}(?:\.\d{3}){2,3}/g, '[numero]')
     .replace(/\d{6,}/g, '[numero]')
-    .replace(/(?<![A-Za-z0-9-])[A-Za-z0-9-]{24,}(?![A-Za-z0-9-])/g, '[token]')
+    .replace(/[A-Za-z0-9_-]{24,}/g, '[token]')
 }
 
 function sanearUrl(valor) {
@@ -59,6 +61,15 @@ export function sanearEventoSentry(event) {
 
   delete eventoSaneado.user
   delete eventoSaneado.extra
+
+  if (event.logentry) {
+    eventoSaneado.logentry = {
+      ...event.logentry,
+      ...(typeof event.logentry.message === 'string'
+        ? { message: redactarTexto(event.logentry.message) }
+        : {}),
+    }
+  }
 
   if (event.request) {
     eventoSaneado.request = { method: event.request.method }

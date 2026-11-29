@@ -181,6 +181,27 @@ describe('sanearMigaSentry', () => {
     expect(miga({ category: 'custom', message: 'tel 300 123 4567' }).message).toBe('tel [numero]')
   })
 
+  it('v4.2: data solo url/method/status_code y ruta redactada', () => {
+    const r = miga({
+      category: 'fetch',
+      data: {
+        url: 'https://x.com/usuarios/ana@correo.com/tel/3001234567?a=1',
+        method: 'GET',
+        status_code: 200,
+        extra: 'secreto',
+        'http.response_content_length': 10,
+      },
+    })
+    expect(r?.data).toEqual({
+      url: 'https://x.com/usuarios/[correo]/tel/[numero]',
+      method: 'GET',
+      status_code: 200,
+    })
+  })
+  it('v4.2: categoria default no conserva claves extra en data', () => {
+    const r = miga({ category: 'default', data: { foo: 'bar' } })
+    expect(r?.data?.foo).toBeUndefined()
+  })
   it('sin data ni message no lanza', () => {
     expect(() => miga({ category: 'fetch' })).not.toThrow()
     expect(() => miga({})).not.toThrow()

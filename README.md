@@ -164,6 +164,12 @@ Estado conocido:
 - `npm run build` pasa.
 - Existe advertencia de bundle grande por el monolito `src/ProductivityPlus.jsx`; no bloquea build, pero es deuda tecnica.
 
+## Sentry
+
+La captura de errores del frontend se activa definiendo `VITE_SENTRY_DSN` en el entorno de Vite.
+Sin esta variable, Sentry permanece desactivado y la aplicacion arranca normalmente.
+El DSN debe apuntar a la region de ingesta de EE. UU. permitida por la CSP.
+
 ## Estado Del Proyecto
 
 El proyecto ya cuenta con hardening importante de APIs, base de datos y despliegue. Para elevarlo a un estandar corporativo mas fuerte, las siguientes mejoras recomendadas son RBAC granular, auditoria server-side con `auth.uid()`, pruebas automatizadas y division progresiva del monolito frontend.

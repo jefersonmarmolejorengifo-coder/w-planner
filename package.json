@@ -11,9 +11,11 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "test:sentry": "vitest run src/lib/sentry-privacidad.test.js"
   },
   "dependencies": {
+    "@sentry/react": "10.78.0",
     "@supabase/supabase-js": "^2.103.0",
     "jose": "^6.2.3",
     "react": "^19.2.4",

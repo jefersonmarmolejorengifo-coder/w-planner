@@ -2,6 +2,7 @@ const CONTEXTOS_PERMITIDOS = ['trace', 'runtime', 'os', 'browser']
 const CATEGORIAS_DESCARTADAS = new Set(['console', 'ui.input'])
 const CATEGORIAS_CON_URL = new Set(['navigation', 'fetch', 'xhr', 'http'])
 const CAMPOS_URL = ['url', 'from', 'to']
+const CAMPOS_DATA_PERMITIDOS = [...CAMPOS_URL, 'method', 'status_code']
 
 export function redactarTexto(texto) {
   if (typeof texto !== 'string') return texto
@@ -14,16 +15,28 @@ export function redactarTexto(texto) {
     .replace(/[A-Za-z0-9_-]{24,}/g, '[token]')
 }
 
-function sanearUrl(valor) {
+function sanearUrl(valor, quitarQueryYFragmento) {
   if (typeof valor !== 'string') return valor
 
   try {
     const esAbsoluta = /^[A-Za-z][A-Za-z\d+.-]*:\/\//.test(valor) || valor.startsWith('//')
     const url = new URL(valor, 'https://sentry.invalid')
-    return `${esAbsoluta ? url.origin : ''}${url.pathname}`
+    const sufijo = quitarQueryYFragmento ? '' : `${url.search}${url.hash}`
+    return redactarTexto(`${esAbsoluta ? url.origin : ''}${url.pathname}${sufijo}`)
   } catch {
-    return valor.split(/[?#]/, 1)[0]
+    const urlSinQuery = quitarQueryYFragmento ? valor.split(/[?#]/, 1)[0] : valor
+    return redactarTexto(urlSinQuery)
   }
+}
+
+function sanearMensajeMiga(miga) {
+  if (typeof miga.message !== 'string') return miga.message
+
+  const mensaje = miga.category === 'ui.click'
+    ? miga.message.replace(/\[(aria-label|title|name|alt)="[^"]*"\]/g, '[$1]')
+    : miga.message
+
+  return redactarTexto(mensaje)
 }
 
 export function sanearMigaSentry(miga) {
@@ -32,19 +45,21 @@ export function sanearMigaSentry(miga) {
   const migaSaneada = {
     ...miga,
     ...(typeof miga.message === 'string'
-      ? { message: redactarTexto(miga.message) }
+      ? { message: sanearMensajeMiga(miga) }
       : {}),
   }
 
-  if (CATEGORIAS_CON_URL.has(miga.category) && miga.data) {
+  if (miga.data) {
     const dataSaneada = {}
 
-    for (const campo of CAMPOS_URL) {
-      if (campo in miga.data) dataSaneada[campo] = sanearUrl(miga.data[campo])
+    for (const campo of CAMPOS_DATA_PERMITIDOS) {
+      if (!(campo in miga.data)) continue
+
+      dataSaneada[campo] = CAMPOS_URL.includes(campo)
+        ? sanearUrl(miga.data[campo], CATEGORIAS_CON_URL.has(miga.category))
+        : miga.data[campo]
     }
 
-    if ('method' in miga.data) dataSaneada.method = miga.data.method
-    if ('status_code' in miga.data) dataSaneada.status_code = miga.data.status_code
     migaSaneada.data = dataSaneada
   }
 
@@ -68,7 +83,18 @@ export function sanearEventoSentry(event) {
       ...(typeof event.logentry.message === 'string'
         ? { message: redactarTexto(event.logentry.message) }
         : {}),
+      ...(Array.isArray(event.logentry.params)
+        ? {
+            params: event.logentry.params.map((parametro) =>
+              typeof parametro === 'string' ? redactarTexto(parametro) : parametro,
+            ),
+          }
+        : {}),
     }
+  }
+
+  if (typeof event.transaction === 'string') {
+    eventoSaneado.transaction = redactarTexto(event.transaction)
   }
 
   if (event.request) {

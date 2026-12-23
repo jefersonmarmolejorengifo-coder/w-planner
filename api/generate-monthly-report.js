@@ -413,10 +413,11 @@ export default async function handler(req) {
       "anthropic-version": "2023-06-01",
     },
     body: JSON.stringify({
-      // Sonnet 4.6 ($3/$15): suficientemente analítico, 3x más rápido que Opus.
-      // Si subes a Pro (300s) puedes volver a Opus en este endpoint.
+      // Sonnet 5.6 ($2/$10): suficientemente analítico y más económico que Opus.
       model: AI_MODELS.monthlyReport.id,
-      max_tokens: 8000,
+      max_tokens: 16000,
+      thinking: { type: "adaptive" },
+      output_config: { effort: "low" },
       stream: true,
       system: [
         {
@@ -461,41 +462,71 @@ export default async function handler(req) {
     async start(controller) {
       let buffer = "";
       let upstreamError = null;
+      let providerError = false;
+      let hasText = false;
+      let pendingText = "";
+      const processLine = (line) => {
+        if (upstreamError || !line.startsWith("data: ")) return;
+        const data = line.slice(6).trim();
+        if (data === "[DONE]") return;
+        try {
+          const evt = JSON.parse(data);
+          if (evt.type === "content_block_delta" && evt.delta?.type === "text_delta") {
+            const piece = evt.delta.text;
+            if (!hasText) {
+              pendingText += piece;
+              if (!piece.trim()) return;
+              hasText = true;
+              controller.enqueue(encoder.encode(pendingText));
+              pendingText = "";
+              return;
+            }
+            controller.enqueue(encoder.encode(piece));
+          } else if (evt.type === "message_start" && evt.message?.usage) {
+            inputTokens = evt.message.usage.input_tokens;
+            cacheWriteTokens = evt.message.usage.cache_creation_input_tokens || 0;
+            cacheReadTokens = evt.message.usage.cache_read_input_tokens || 0;
+          } else if (evt.type === "message_delta") {
+            if (evt.delta?.stop_reason) stopReason = evt.delta.stop_reason;
+            if (evt.usage?.output_tokens) outputTokens = evt.usage.output_tokens;
+          } else if (evt.type === "error") {
+            upstreamError = new Error(evt.error?.message || "Error del flujo de IA");
+            providerError = true;
+          }
+        } catch {
+          // keepalive SSE: ignorar
+        }
+      };
+      const processBuffer = (flush = false) => {
+        const lines = buffer.split("\n");
+        buffer = flush ? "" : (lines.pop() || "");
+        for (const line of lines) processLine(line);
+      };
       try {
         while (true) {
           const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split("\n");
-          buffer = lines.pop() || "";
-          for (const line of lines) {
-            if (!line.startsWith("data: ")) continue;
-            const data = line.slice(6).trim();
-            if (data === "[DONE]") continue;
-            try {
-              const evt = JSON.parse(data);
-              if (evt.type === "content_block_delta" && evt.delta?.type === "text_delta") {
-                controller.enqueue(encoder.encode(evt.delta.text));
-              } else if (evt.type === "message_start" && evt.message?.usage) {
-                inputTokens = evt.message.usage.input_tokens;
-                cacheWriteTokens = evt.message.usage.cache_creation_input_tokens || 0;
-                cacheReadTokens = evt.message.usage.cache_read_input_tokens || 0;
-              } else if (evt.type === "message_delta") {
-                if (evt.delta?.stop_reason) stopReason = evt.delta.stop_reason;
-                if (evt.usage?.output_tokens) outputTokens = evt.usage.output_tokens;
-              } else if (evt.type === "error") {
-                upstreamError = new Error(evt.error?.message || "Error del flujo de IA");
-              }
-            } catch {
-              // keepalive SSE: ignorar
-            }
+          if (done) {
+            buffer += decoder.decode();
+            processBuffer(true);
+            break;
           }
+          buffer += decoder.decode(value, { stream: true });
+          processBuffer();
+          if (upstreamError) break;
         }
       } catch (err) {
         upstreamError = err;
       }
+      if (stopReason === "refusal") {
+        upstreamError = new Error("La IA no pudo generar el informe.");
+      }
       if (upstreamError) {
+        if (providerError) await reader.cancel().catch(() => {});
         controller.error(upstreamError);
+        return;
+      }
+      if (!hasText) {
+        controller.error(new Error("La IA no pudo generar el informe."));
         return;
       }
       if (stopReason === "max_tokens") {

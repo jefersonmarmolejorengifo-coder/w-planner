@@ -1,5 +1,5 @@
 // Chat en vivo del PO con la IA cargada con datos del equipo.
-// Feature Enterprise. Usa Sonnet 4.6 (rápido + barato + suficiente para
+// Feature Enterprise. Usa Sonnet 5.6 (rápido + barato + suficiente para
 // conversación analítica).
 //
 // Body: { projectId, sessionId?, userMessage }
@@ -330,7 +330,9 @@ export default async function handler(req) {
     },
     body: JSON.stringify({
       model: AI_MODELS.chat.id,
-      max_tokens: 2000,
+      max_tokens: 6000,
+      thinking: { type: "adaptive" },
+      output_config: { effort: "low" },
       stream: true,
       system: [
         { type: "text", text: SYSTEM_PROMPT, cache_control: { type: "ephemeral" } },
@@ -342,7 +344,7 @@ export default async function handler(req) {
 
   let anthropicRes;
   try {
-    anthropicRes = await fetchWithTimeout("https://api.anthropic.com/v1/messages", anthropicReq, 55000); // streaming LLM: timeout largo
+    anthropicRes = await fetchWithTimeout("https://api.anthropic.com/v1/messages", anthropicReq, 240000); // streaming LLM: por encima del peor caso medido
   } catch {
     await releaseQuota(); // no se generó nada: devolver la reserva
     return jsonError("No se pudo contactar al generador de IA.", 502, headers);
@@ -366,56 +368,27 @@ export default async function handler(req) {
 
   let fullAssistant = "";
   let inputTokens = null;
-  let outputTokens = null;
+  let outputTokens = 0;
+  let stopReason = null;
   let cacheCreateTokens = 0;  // tokens escritos a cache (1.25x base input)
   let cacheReadTokens = 0;    // tokens leídos de cache (0.10x base input)
 
   const stream = new ReadableStream({
     async start(controller) {
       let buffer = "";
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split("\n");
-          buffer = lines.pop() || "";
-          for (const line of lines) {
-            if (!line.startsWith("data: ")) continue;
-            const data = line.slice(6).trim();
-            if (data === "[DONE]") continue;
-            try {
-              const evt = JSON.parse(data);
-              if (evt.type === "content_block_delta" && evt.delta?.type === "text_delta") {
-                const piece = evt.delta.text;
-                fullAssistant += piece;
-                controller.enqueue(encoder.encode(piece));
-              } else if (evt.type === "message_start" && evt.message?.usage) {
-                inputTokens = evt.message.usage.input_tokens;
-                cacheCreateTokens = evt.message.usage.cache_creation_input_tokens || 0;
-                cacheReadTokens = evt.message.usage.cache_read_input_tokens || 0;
-              } else if (evt.type === "message_delta") {
-                if (evt.usage?.output_tokens) outputTokens = evt.usage.output_tokens;
-              }
-            } catch { /* keepalive */ }
-          }
-        }
-      } catch (err) {
-        controller.error(err);
-        return;
-      }
-
-      // Persiste el mensaje del assistant con costo desglosado. Precio en
-      // AI_PRICING (src/aiModels.js): única fuente de verdad, evita que este
-      // endpoint quede con un precio de Sonnet desincronizado del resto.
-      if (admin && fullAssistant.length > 0) {
-        const cost = computeCostUsd(AI_MODELS.chat.id, {
-          inputTokens, outputTokens,
-          cacheWriteTokens: cacheCreateTokens, cacheReadTokens,
-        });
+      let upstreamError = null;
+      let providerError = false;
+      let hasText = false;
+      let pendingText = "";
+      const saveAssistant = async () => {
+        if (!admin || fullAssistant.length === 0) return;
         try {
           // Aqui ademas del historial se pierde la contabilidad de coste de la
           // IA si falla, asi que es console.error y no un warn discreto.
+          const cost = computeCostUsd(AI_MODELS.chat.id, {
+            inputTokens, outputTokens,
+            cacheWriteTokens: cacheCreateTokens, cacheReadTokens,
+          });
           const { error: respErr } = await admin.from("chat_messages").insert({
             session_id: session.id,
             role: "assistant",
@@ -425,7 +398,82 @@ export default async function handler(req) {
           });
           if (respErr) console.error("[chat-stream] no se pudo guardar la respuesta ni su coste:", respErr);
         } catch (e) { console.error("[chat-stream] excepcion guardando la respuesta:", e?.message); }
+      };
+      const processLine = (line) => {
+        if (upstreamError || !line.startsWith("data: ")) return;
+        const data = line.slice(6).trim();
+        if (data === "[DONE]") return;
+        try {
+          const evt = JSON.parse(data);
+          if (evt.type === "content_block_delta" && evt.delta?.type === "text_delta") {
+            const piece = evt.delta.text;
+            fullAssistant += piece;
+            if (!hasText) {
+              pendingText += piece;
+              if (!piece.trim()) return;
+              hasText = true;
+              controller.enqueue(encoder.encode(pendingText));
+              pendingText = "";
+              return;
+            }
+            controller.enqueue(encoder.encode(piece));
+          } else if (evt.type === "message_start" && evt.message?.usage) {
+            inputTokens = evt.message.usage.input_tokens;
+            cacheCreateTokens = evt.message.usage.cache_creation_input_tokens || 0;
+            cacheReadTokens = evt.message.usage.cache_read_input_tokens || 0;
+          } else if (evt.type === "message_delta") {
+            if (evt.delta?.stop_reason) stopReason = evt.delta.stop_reason;
+            if (evt.usage?.output_tokens) outputTokens = evt.usage.output_tokens;
+          } else if (evt.type === "error") {
+            upstreamError = new Error(evt.error?.message || "Error del flujo de IA");
+            providerError = true;
+          }
+        } catch { /* keepalive */ }
+      };
+      const processBuffer = (flush = false) => {
+        const lines = buffer.split("\n");
+        buffer = flush ? "" : (lines.pop() || "");
+        for (const line of lines) processLine(line);
+      };
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) {
+            buffer += decoder.decode();
+            processBuffer(true);
+            break;
+          }
+          buffer += decoder.decode(value, { stream: true });
+          processBuffer();
+          if (upstreamError) break;
+        }
+      } catch (err) {
+        upstreamError = err;
       }
+      if (upstreamError) {
+        if (providerError) await reader.cancel().catch(() => {});
+        if (hasText) await saveAssistant();
+        else await releaseQuota();
+        controller.error(upstreamError);
+        return;
+      }
+
+      if (stopReason !== "refusal" && !hasText) {
+        await releaseQuota();
+        controller.error(new Error("La IA no generó respuesta."));
+        return;
+      }
+
+      if (stopReason === "refusal" && !hasText) {
+        const refusalMessage = "No puedo responder esa solicitud. Intenta reformularla.";
+        fullAssistant = refusalMessage;
+        controller.enqueue(encoder.encode(refusalMessage));
+      }
+
+      // Persiste el mensaje del assistant con costo desglosado. Precio en
+      // AI_PRICING (src/aiModels.js): única fuente de verdad, evita que este
+      // endpoint quede con un precio de Sonnet desincronizado del resto.
+      await saveAssistant();
       controller.close();
     },
   });

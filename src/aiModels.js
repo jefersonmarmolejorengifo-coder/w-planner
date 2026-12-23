@@ -9,19 +9,19 @@
 // módulo no cambia esa decisión, solo la nombra en un solo lugar.
 export const AI_MODELS = {
   // Reporte semanal del PO (api/generate-report.js).
-  weeklyReport:  { id: "claude-sonnet-4-6", label: "Sonnet 4.6" },
+  weeklyReport:  { id: "claude-sonnet-5-6", label: "Sonnet 5.6" },
   // Análisis mensual del equipo (api/generate-monthly-report.js).
-  monthlyReport: { id: "claude-sonnet-4-6", label: "Sonnet 4.6" },
+  monthlyReport: { id: "claude-sonnet-5-6", label: "Sonnet 5.6" },
   // Evolutivo bimensual (api/generate-evolution.js) — profundidad de análisis.
-  evolution:     { id: "claude-opus-4-8",   label: "Opus 4.8" },
+  evolution:     { id: "claude-opus-5-6",   label: "Opus 5.6" },
   // Chat IA en vivo (api/chat-stream.js).
-  chat:          { id: "claude-sonnet-4-6", label: "Sonnet 4.6" },
+  chat:          { id: "claude-sonnet-5-6", label: "Sonnet 5.6" },
   // Reporte Scrum (api/generate-scrum-report.js) — Gemini, override por GEMINI_MODEL.
   scrumReport:   { id: "gemini-2.5-flash",  label: "Gemini Flash" },
 };
 
 // ─────────────────────────────────────────────────────────────────────────
-// Precios y cálculo de costo (USD por 1M tokens, verificado jul-2026).
+// Precios y cálculo de costo (USD por 1M tokens, verificado dic-2026).
 //
 // Única fuente de verdad de precios: antes `generate-scrum-report.js` traía
 // un precio de Gemini hardcodeado y desactualizado ($1.50/$9.00, ~5x el real)
@@ -32,6 +32,8 @@ export const AI_MODELS = {
 // devuelve null (no inventa un precio): mejor "sin dato" que un costo falso.
 export const AI_PRICING = {
   "gemini-2.5-flash":  { input: 0.30, output: 2.50 },
+  "claude-sonnet-5-6": { input: 2,    output: 10 },
+  "claude-opus-5-6":   { input: 4,    output: 20 },
   "claude-sonnet-4-6": { input: 3,    output: 15 },
   "claude-opus-4-8":   { input: 5,    output: 25 },
 };

@@ -6,7 +6,7 @@
 // Bimensual por default (60 días). Solo se incluyen personas con >=60 días
 // de actividad; las demás van como "en construcción".
 //
-// Modelo: Opus 4.7 con streaming SSE (igual que el reporte mensual).
+// Modelo: Opus 5.6 con streaming SSE (igual que el reporte mensual).
 
 import {
   assertProjectAccess,
@@ -34,7 +34,7 @@ const MIN_DAYS = 60;
 // el prompt (H-cost). A diferencia de otros campos de este mismo prompt
 // (comentarios, retros) que ya truncan con .slice(), el plain_text de los
 // evolutivos previos se embebía completo: con 2 evolutivos previos sin tope,
-// el input de Opus (el modelo más caro, $5/$25 por 1M tok) crecía sin control
+// el input de Opus (el modelo más caro, $4/$20 por 1M tok) crecía sin control
 // en cada generación. 3000 chars por evolutivo es suficiente para que el
 // modelo compare tono/patrones sin cargar el documento entero.
 const PREVIOUS_EVOLUTION_TEXT_LIMIT = 3000;
@@ -460,7 +460,7 @@ export default async function handler(req) {
     return jsonError("ANTHROPIC_API_KEY no esta configurada", 500, headers);
   }
 
-  // Opus 4.7 con streaming SSE (mismo patrón que el mensual).
+  // Opus 5.6 con streaming SSE (mismo patrón que el mensual).
   const anthropicRes = await fetchWithTimeout("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: {
@@ -470,7 +470,9 @@ export default async function handler(req) {
     },
     body: JSON.stringify({
       model: AI_MODELS.evolution.id,
-      max_tokens: 12000,
+      max_tokens: 20000,
+      thinking: { type: "adaptive" },
+      output_config: { effort: "low" },
       stream: true,
       system: [{ type: "text", text: SYSTEM_PROMPT, cache_control: { type: "ephemeral" } }],
       messages: [{ role: "user", content: userPrompt }],
@@ -500,44 +502,74 @@ export default async function handler(req) {
       let buffer = "";
       let stopReason = null;
       let upstreamError = null;
+      let providerError = false;
+      let hasText = false;
+      let pendingText = "";
       // Métricas de uso (H-cost): igual patrón que generate-report.js/monthly.
       let inputTokens = null;
       let outputTokens = null;
       let cacheWriteTokens = 0;
       let cacheReadTokens = 0;
+      const processLine = (line) => {
+        if (upstreamError || !line.startsWith("data: ")) return;
+        const data = line.slice(6).trim();
+        if (data === "[DONE]") return;
+        try {
+          const evt = JSON.parse(data);
+          if (evt.type === "content_block_delta" && evt.delta?.type === "text_delta") {
+            const piece = evt.delta.text;
+            if (!hasText) {
+              pendingText += piece;
+              if (!piece.trim()) return;
+              hasText = true;
+              controller.enqueue(encoder.encode(pendingText));
+              pendingText = "";
+              return;
+            }
+            controller.enqueue(encoder.encode(piece));
+          } else if (evt.type === "message_start" && evt.message?.usage) {
+            inputTokens = evt.message.usage.input_tokens;
+            cacheWriteTokens = evt.message.usage.cache_creation_input_tokens || 0;
+            cacheReadTokens = evt.message.usage.cache_read_input_tokens || 0;
+          } else if (evt.type === "message_delta") {
+            if (evt.delta?.stop_reason) stopReason = evt.delta.stop_reason;
+            if (evt.usage?.output_tokens) outputTokens = evt.usage.output_tokens;
+          } else if (evt.type === "error") {
+            upstreamError = new Error(evt.error?.message || "Error del flujo de IA");
+            providerError = true;
+          }
+        } catch { /* keepalive */ }
+      };
+      const processBuffer = (flush = false) => {
+        const lines = buffer.split("\n");
+        buffer = flush ? "" : (lines.pop() || "");
+        for (const line of lines) processLine(line);
+      };
       try {
         while (true) {
           const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split("\n");
-          buffer = lines.pop() || "";
-          for (const line of lines) {
-            if (!line.startsWith("data: ")) continue;
-            const data = line.slice(6).trim();
-            if (data === "[DONE]") continue;
-            try {
-              const evt = JSON.parse(data);
-              if (evt.type === "content_block_delta" && evt.delta?.type === "text_delta") {
-                controller.enqueue(encoder.encode(evt.delta.text));
-              } else if (evt.type === "message_start" && evt.message?.usage) {
-                inputTokens = evt.message.usage.input_tokens;
-                cacheWriteTokens = evt.message.usage.cache_creation_input_tokens || 0;
-                cacheReadTokens = evt.message.usage.cache_read_input_tokens || 0;
-              } else if (evt.type === "message_delta") {
-                if (evt.delta?.stop_reason) stopReason = evt.delta.stop_reason;
-                if (evt.usage?.output_tokens) outputTokens = evt.usage.output_tokens;
-              } else if (evt.type === "error") {
-                upstreamError = new Error(evt.error?.message || "Error del flujo de IA");
-              }
-            } catch { /* keepalive */ }
+          if (done) {
+            buffer += decoder.decode();
+            processBuffer(true);
+            break;
           }
+          buffer += decoder.decode(value, { stream: true });
+          processBuffer();
+          if (upstreamError) break;
         }
       } catch (err) {
         upstreamError = err;
       }
+      if (stopReason === "refusal") {
+        upstreamError = new Error("La IA no pudo generar el informe.");
+      }
       if (upstreamError) {
+        if (providerError) await reader.cancel().catch(() => {});
         controller.error(upstreamError);
+        return;
+      }
+      if (!hasText) {
+        controller.error(new Error("La IA no pudo generar el informe."));
         return;
       }
       if (stopReason === "max_tokens") {

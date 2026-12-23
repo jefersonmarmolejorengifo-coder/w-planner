@@ -6,6 +6,10 @@ import { extractUsageMarker } from "../src/aiModels.js";
 // ─── Helpers de tiempo en Colombia ─────────────────────────
 const DAY_NAMES = ["sunday","monday","tuesday","wednesday","thursday","friday","saturday"];
 
+export const CRON_MAX_MS = 300_000;
+export const GENERACION_TIMEOUT_MS = 180_000;
+export const PRESUPUESTO_MS = 90_000;
+
 function getColombiaNow() {
   const now = new Date();
   const colombiaOffsetMin = -5 * 60;
@@ -29,7 +33,7 @@ const COL_OFFSET_H = -5;
 // toca.
 //
 // Antes la ventana era CERO: la hora tenía que coincidir clavada. Como el cron
-// dispone de 60 s por invocación y un informe con IA puede tardar decenas de
+// dispone de 300 s por invocación y un informe con IA puede tardar decenas de
 // segundos, bastaba que dos informes cayeran a la misma hora para que el
 // segundo no saliera nunca — sin reintento, sin correo y sin una fila que lo
 // delatara. Con la ventana, el siguiente tick horario lo recoge.
@@ -233,7 +237,7 @@ async function generateReport({ projectId, reportType, range }) {
       "X-Cron-Secret": cronSecret,
     },
     body: JSON.stringify(body),
-  }, 55000); // genera con LLM: timeout largo, acotado por maxDuration=60s
+  }, GENERACION_TIMEOUT_MS); // genera con LLM: timeout largo, acotado por maxDuration=300s
 
   if (!genRes.ok) {
     const errText = await genRes.text();
@@ -392,6 +396,7 @@ async function loadConfigs(supabase) {
 }
 
 export default async function handler(req, res) {
+  const INICIO_MS = Date.now();
   const cronSecret = process.env.CRON_SECRET;
   if (!cronSecret) {
     return res.status(503).json({ error: "Cron is not configured" });
@@ -595,13 +600,11 @@ export default async function handler(req, res) {
     }
 
     const results = [];
-    // La función tiene maxDuration 60 s (vercel.json) y un informe con IA puede
+    // La función tiene maxDuration 300 s (vercel.json) y un informe con IA puede
     // comerse casi todo. Si no queda margen NO se empieza otro: se deja para el
     // siguiente tick horario, que sigue dentro de la ventana de tolerancia.
     // Antes se intentaban todos en serie y Vercel mataba la función a mitad, sin
     // log y sin fila en report_history.
-    const INICIO_MS = Date.now();
-    const PRESUPUESTO_MS = 40_000;
     let diferidos = 0;
 
     for (const config of configs) {

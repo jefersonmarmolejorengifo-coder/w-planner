@@ -2,6 +2,7 @@ import {
   assertProjectAccess,
   assertProjectCanUseIa,
   corsHeaders,
+  createAdminClient,
   createSupabase,
   fetchWithTimeout,
   enforceRateLimit,
@@ -9,7 +10,10 @@ import {
   getBearerToken,
   getOrigin,
   jsonResponse,
+  registrarUsoIa,
   requirePositiveInt,
+  secretoValido,
+  senalModelo,
 } from "./_auth.js";
 import { AI_MODELS, computeCostUsd } from "../src/aiModels.js";
 
@@ -249,22 +253,26 @@ export default async function handler(req) {
     return jsonError(e.message, e.status || 400, headers);
   }
 
-  const internalSecret = req.headers.get("x-cron-secret");
-  const isInternal = process.env.CRON_SECRET && internalSecret === process.env.CRON_SECRET;
+  const isInternal = secretoValido(req.headers.get("x-cron-secret"), process.env.CRON_SECRET);
   const token = getBearerToken(req);
 
+  // service_role: el límite de uso y el registro de IA no se tocan con el token del usuario.
+  const admin = createAdminClient();
   let supabase;
+  let user = null; // nulo: lo pide el cron
   try {
     if (isInternal) {
       supabase = createSupabase(null, { admin: true });
+      await assertProjectCanUseIa(supabase, projectId);
     } else {
-      const user = await getAuthenticatedUser(token);
+      user = await getAuthenticatedUser(token);
       supabase = createSupabase(token);
       await assertProjectAccess(supabase, user, projectId, { ownerOnly: true });
       await assertProjectCanUseIa(supabase, projectId);
-      // Rate limit (H-010): por usuario y cap diario por proyecto en generación IA.
-      await enforceRateLimit(supabase, { key: `gen-scrum:${user.id}`, max: 20, windowSeconds: 3600 });
-      await enforceRateLimit(supabase, { key: `gen-scrum:proj:${projectId}`, max: 50, windowSeconds: 86400 });
+      // Rate limit (H-010): por hora y por día. Solo entra el dueño, así que el tope
+      // diario es suyo: recrear el tablero no lo reinicia.
+      await enforceRateLimit(admin, { key: `gen-scrum:${user.id}`, max: 20, windowSeconds: 3600, estricto: true });
+      await enforceRateLimit(admin, { key: `gen-scrum:dia:${user.id}`, max: 50, windowSeconds: 86400, estricto: true });
     }
   } catch (err) {
     return jsonError((err.status || 500) < 500 ? err.message : "Error interno del servidor", err.status || 500, headers);
@@ -280,7 +288,10 @@ export default async function handler(req) {
       .lte("created_at", `${weekEnd}T23:59:59Z`)
       .order("created_at", { ascending: true }),
   ]);
-  if (tasksError) return jsonError(`Error leyendo tareas: ${tasksError.message}`, 500, headers);
+  if (tasksError) {
+    console.error("[generate-scrum] Error leyendo tareas:", tasksError.message);
+    return jsonError("No se pudo cargar la información del proyecto. Intenta de nuevo.", 500, headers);
+  }
 
   // Inyecta thread por tarea como comentarios "nuevos esta ventana" para que
   // el modelo los pondere en la narrativa Scrum.
@@ -327,7 +338,8 @@ export default async function handler(req) {
   // Acepta cualquiera de los dos nombres por convención.
   const googleKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
   if (!googleKey) {
-    return jsonError("GEMINI_API_KEY o GOOGLE_API_KEY no esta configurada. Crea una en https://aistudio.google.com/apikey y agregala a Vercel.", 503, headers);
+    console.error("[generate-scrum] falta GEMINI_API_KEY o GOOGLE_API_KEY");
+    return jsonError("El generador de reportes no está disponible. Intenta más tarde.", 503, headers);
   }
 
   // Gemini Flash via REST. Bajo costo, rápido, suficiente para narrativa
@@ -335,39 +347,44 @@ export default async function handler(req) {
   // GEMINI_MODEL es configurable por env var: por defecto 2.5-flash (estable);
   // se puede cambiar a "gemini-3.5-flash" sin redeploy.
   const model = process.env.GEMINI_MODEL || AI_MODELS.scrumReport.id;
-  const geminiRes = await fetchWithTimeout(
-    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": googleKey,
-      },
-      body: JSON.stringify({
-        contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-        systemInstruction: { parts: [{ text: SYSTEM_PROMPT_SCRUM }] },
-        generationConfig: {
-          temperature: 0.5,
-          maxOutputTokens: 8192,
-        },
-      }),
-    },
-    55000 // LLM: timeout largo
-  );
+  const uso = { project_id: Number(projectId), user_id: user?.id ?? null, clase: "informe:scrum", periodo_inicio: weekStart, periodo_fin: weekEnd };
+  const fallo = async (detalle, tokens = { modelo: model }) => {
+    console.error("[generate-scrum]", detalle);
+    await registrarUsoIa(admin, { ...uso, ...tokens, estado: "fallido", detalle: detalle.slice(0, 500) });
+    return jsonError("No se pudo generar el reporte Scrum. Intenta de nuevo en unos minutos.", 502, headers);
+  };
 
-  if (!geminiRes.ok) {
-    let errMsg = `El generador de IA respondió con error ${geminiRes.status}`;
-    try { const e = await geminiRes.json(); errMsg = e.error?.message || errMsg; } catch { /* keep */ }
-    return jsonError(errMsg, 502, headers);
+  let geminiData;
+  try {
+    const geminiRes = await fetchWithTimeout(
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": googleKey,
+        },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+          systemInstruction: { parts: [{ text: SYSTEM_PROMPT_SCRUM }] },
+          generationConfig: {
+            temperature: 0.5,
+            maxOutputTokens: 8192,
+          },
+        }),
+        signal: senalModelo(req, 55000), // LLM: timeout largo
+      }
+    );
+    if (!geminiRes.ok) {
+      return await fallo(`el modelo respondió ${geminiRes.status}: ${await geminiRes.text().catch(() => "")}`);
+    }
+    geminiData = await geminiRes.json();
+  } catch (err) {
+    return await fallo(`sin respuesta del modelo: ${err?.message}`);
   }
 
-  const geminiData = await geminiRes.json();
   const html = geminiData?.candidates?.[0]?.content?.parts?.[0]?.text || "";
   const finishReason = geminiData?.candidates?.[0]?.finishReason || "STOP";
-
-  if (!html || !html.toLowerCase().includes("<!doctype html")) {
-    return jsonError("El generador de IA devolvió una respuesta vacía o sin HTML válido", 502, headers);
-  }
 
   const usage = geminiData?.usageMetadata || {};
   const inputTokens  = usage.promptTokenCount     || null;
@@ -379,6 +396,15 @@ export default async function handler(req) {
   // inventar un costo con un precio que no le corresponde.
   const costUsd = computeCostUsd(model, { inputTokens, outputTokens });
 
+  const tokens = { modelo: model, tokens_input: inputTokens, tokens_output: outputTokens, cost_usd: costUsd };
+
+  if (!html.toLowerCase().includes("<!doctype html") || !["STOP", "MAX_TOKENS"].includes(finishReason)) {
+    return await fallo(`respuesta sin HTML válido (${finishReason})`, tokens);
+  }
+  const truncated = finishReason === "MAX_TOKENS";
+  // Copia del servidor: es la que envía send-report. El cron archiva la suya.
+  if (user) await registrarUsoIa(admin, { ...uso, ...tokens, html, detalle: truncated ? "truncado" : null });
+
   return jsonResponse({
     html,
     plain_text: htmlToPlainText(html),
@@ -387,6 +413,6 @@ export default async function handler(req) {
     tokens_output: outputTokens,
     cost_usd: costUsd,
     finish_reason: finishReason,
-    truncated: finishReason === "MAX_TOKENS",
+    truncated,
   }, 200, headers);
 }

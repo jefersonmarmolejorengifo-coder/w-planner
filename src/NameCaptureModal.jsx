@@ -28,7 +28,7 @@ export default function NameCaptureModal({ supabase, authUser, onComplete }) {
     const trimmed = name.trim();
     if (trimmed.length < 3) { setError("Tu nombre debe tener al menos 3 caracteres."); return; }
     if (trimmed.length > 80) { setError("El nombre es demasiado largo (máx 80)."); return; }
-    if (!/^[\p{L}\p{M}\s'.\-]+$/u.test(trimmed)) {
+    if (!/^[\p{L}\p{M}\s'.-]+$/u.test(trimmed)) {
       setError("Usa solo letras, espacios y - . ' (sin números o símbolos raros).");
       return;
     }

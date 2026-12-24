@@ -1,4 +1,4 @@
-import { createSupabase, createAdminClient, fetchWithTimeout, getAppBaseUrl } from "./_auth.js";
+import { createSupabase, createAdminClient, fetchWithTimeout, getAppBaseUrl, secretoValido } from "./_auth.js";
 import { getResendConfig, normalizeRecipients, sanitizeReportHtml } from "./_email.js";
 import { notificarPagoAlHub } from "./_hub-client.js";
 import { extractUsageMarker } from "../src/aiModels.js";
@@ -9,6 +9,14 @@ const DAY_NAMES = ["sunday","monday","tuesday","wednesday","thursday","friday","
 export const CRON_MAX_MS = 300_000;
 export const GENERACION_TIMEOUT_MS = 180_000;
 export const PRESUPUESTO_MS = 90_000;
+
+// Etapas posteriores a los informes: solo empiezan si lo que pueden tardar cabe
+// antes de este punto.
+const FIN_ETAPAS_MS = CRON_MAX_MS - 15_000;
+const RETRO_TIMEOUT_MS = 25_000;
+const RETROS_POR_PASADA = 10;
+const HUB_AVISO_MS = 10_000; // 8 s de espera al Hub más guardar el resultado
+const HUB_AVISOS_POR_PASADA = 5;
 
 function getColombiaNow() {
   const now = new Date();
@@ -219,7 +227,7 @@ const ENDPOINT_BY_TYPE = {
   monthly_team: "/api/generate-monthly-report",
 };
 
-async function generateReport({ projectId, reportType, range }) {
+async function generateReport({ projectId, reportType, range, inicioMs }) {
   const cronSecret = process.env.CRON_SECRET;
   if (!cronSecret) throw new Error("CRON_SECRET no esta configurado");
   const endpoint = ENDPOINT_BY_TYPE[reportType];
@@ -237,10 +245,11 @@ async function generateReport({ projectId, reportType, range }) {
       "X-Cron-Secret": cronSecret,
     },
     body: JSON.stringify(body),
-  }, GENERACION_TIMEOUT_MS); // genera con LLM: timeout largo, acotado por maxDuration=300s
+    // 30 s de margen para enviar y archivar, aunque la base haya ido lenta antes.
+  }, Math.min(GENERACION_TIMEOUT_MS, CRON_MAX_MS - 30_000 - (Date.now() - inicioMs)));
 
   if (!genRes.ok) {
-    const errText = await genRes.text();
+    const errText = await genRes.text().catch(() => "");
     throw new Error(`Generate failed (${genRes.status}): ${errText.substring(0, 200)}`);
   }
 
@@ -252,24 +261,24 @@ async function generateReport({ projectId, reportType, range }) {
   // email para que el HTML quede limpio y el costo no se pierda (H-cost).
   const contentType = genRes.headers.get("content-type") || "";
   if (contentType.includes("application/json")) {
-    return await genRes.json();
+    const generado = await genRes.json();
+    if (!generado?.html?.trim()) throw new Error("el informe llegó vacío");
+    return generado;
   }
   const raw = await genRes.text();
-  try {
-    const { usage, html } = extractUsageMarker(raw);
-    return {
-      html,
-      model: usage?.model ?? null,
-      tokens_input: usage?.tokens_input ?? null,
-      tokens_output: usage?.tokens_output ?? null,
-      cost_usd: usage?.cost_usd ?? null,
-    };
-  } catch (e) {
-    // Best-effort: un fallo extrayendo el costo no debe tumbar el envío del
-    // reporte. Se envía igual, solo sin metadata de costo.
-    console.warn("[cron] No pude extraer métricas de uso del stream:", e?.message);
-    return { html: raw };
-  }
+  // El marcador de uso solo se escribe al terminar bien: sin él, el informe está
+  // cortado aunque la conexión haya cerrado limpia.
+  const { usage, html } = extractUsageMarker(raw);
+  if (!usage) throw new Error("el informe llegó sin el marcador de fin");
+  if (!html.trim()) throw new Error("el informe llegó vacío");
+  return {
+    html,
+    model: usage.model ?? null,
+    tokens_input: usage.tokens_input ?? null,
+    tokens_output: usage.tokens_output ?? null,
+    cost_usd: usage.cost_usd ?? null,
+    truncated: raw.includes("WPLANNER_TRUNCATED"),
+  };
 }
 
 // ─── Envío + archivo histórico ─────────────────────────────
@@ -395,23 +404,205 @@ async function loadConfigs(supabase) {
   return { source: "legacy", configs: adapted };
 }
 
-export default async function handler(req, res) {
-  const INICIO_MS = Date.now();
-  const cronSecret = process.env.CRON_SECRET;
-  if (!cronSecret) {
-    return res.status(503).json({ error: "Cron is not configured" });
+// Cierra el turno que dio reservar_informe. Si falla, el turno queda contado: el
+// lado seguro es un informe de menos, no uno de más.
+async function cerrarTurno(supabase, id, cambios) {
+  const { error } = await supabase.from("uso_ia").update(cambios).eq("id", id);
+  if (error) console.error("[cron] no se pudo cerrar el turno del informe:", error.message);
+}
+
+const usoDe = (g) => (g ? {
+  modelo: g.model ?? null, tokens_input: g.tokens_input ?? null, tokens_output: g.tokens_output ?? null, cost_usd: g.cost_usd ?? null,
+} : {});
+
+// Deja rastro EN LA BASE, no solo en logs efimeros: el dueño ve que un informe no
+// salió. El detalle técnico va al registro y a uso_ia, que el dueño no lee.
+async function anotarFallo(supabase, config, range, motivo) {
+  console.error(`[cron] ${config.report_type} (proyecto ${config.project_id}): ${motivo}`);
+  const { error } = await supabase.from("report_history").insert({
+    project_id: config.project_id,
+    report_type: config.report_type,
+    period_start: range.weekStart,
+    period_end: range.weekEnd,
+    status: "failed",
+    plain_text: `El informe no salió: ${motivo.split(":")[0]}.`,
+  });
+  if (error) console.error("[cron] tampoco se pudo registrar el fallo:", error.message);
+}
+
+// ─── Etapas, en orden de prioridad ─────────────────────────
+async function enviarInformes(supabase, inicioMs) {
+  const { source, configs } = await loadConfigs(supabase);
+
+  const results = [];
+  // La función tiene maxDuration 300 s (vercel.json) y un informe con IA puede
+  // comerse casi todo. Si no queda margen NO se empieza otro: se deja para el
+  // siguiente tick horario, que sigue dentro de la ventana de tolerancia.
+  // Antes se intentaban todos en serie y Vercel mataba la función a mitad, sin
+  // log y sin fila en report_history.
+  let diferidos = 0;
+
+  for (const config of configs) {
+    if (!Array.isArray(config.recipients) || !config.recipients.length) {
+      results.push({ project_id: config.project_id, type: config.report_type, skipped: true, reason: "Sin destinatarios" });
+      continue;
+    }
+
+    const ocurrencia = ocurrenciaPendiente(config);
+    if (!ocurrencia) {
+      results.push({ project_id: config.project_id, type: config.report_type, skipped: true, reason: "No toca ahora" });
+      continue;
+    }
+
+    if (Date.now() - inicioMs > PRESUPUESTO_MS) {
+      diferidos++;
+      results.push({
+        project_id: config.project_id, type: config.report_type,
+        deferred: true, reason: `sin presupuesto en esta pasada; se reintenta dentro de la ventana de ${TOLERANCIA_HORAS} h`,
+      });
+      continue;
+    }
+
+    // El plan se comprueba ANTES de reservar: ia_enabled, plan vigente y cupo. Si
+    // no se puede saber, no se genera ni se marca como enviado.
+    const range = computeRange(config);
+    const { data: conPlan, error: planErr } = await supabase.rpc("user_can_use_ia_on_project", { p_project_id: config.project_id });
+    if (planErr) {
+      await anotarFallo(supabase, config, range, "no se pudo comprobar el plan: " + planErr.message);
+      results.push({ project_id: config.project_id, type: config.report_type, error: "no se pudo comprobar el plan" });
+      continue;
+    }
+    if (conPlan !== true) {
+      results.push({ project_id: config.project_id, type: config.report_type, skipped: true, reason: "sin plan con IA vigente" });
+      continue;
+    }
+
+    // Topes: uno al día por tablero y tipo, tres intentos, y los del dueño.
+    const { data: cupo, error: cupoErr } = await supabase.rpc("reservar_informe", { p_project_id: config.project_id, p_tipo: config.report_type });
+    if (cupoErr || !cupo) {
+      await anotarFallo(supabase, config, range, "no se pudo comprobar el tope: " + (cupoErr?.message || "sin respuesta"));
+      results.push({ project_id: config.project_id, type: config.report_type, error: "no se pudo comprobar el tope" });
+      continue;
+    }
+    if (!cupo.permitido) {
+      console.warn(`[cron] ${config.report_type} (proyecto ${config.project_id}) no sale: ${cupo.motivo}`);
+      results.push({ project_id: config.project_id, type: config.report_type, skipped: true, reason: cupo.motivo });
+      continue;
+    }
+
+    // Reserva antes de gastar un céntimo de IA.
+    const { reservada, error: resErr } = await reservarOcurrencia(supabase, config, ocurrencia);
+    if (resErr) {
+      console.error(`[cron] no se pudo reservar ${config.report_type} (proyecto ${config.project_id}):`, resErr.message);
+      await cerrarTurno(supabase, cupo.id, { estado: "anulado" });
+      results.push({ project_id: config.project_id, type: config.report_type, error: "reserva fallida" });
+      continue;
+    }
+    if (!reservada) {
+      await cerrarTurno(supabase, cupo.id, { estado: "anulado" });
+      results.push({ project_id: config.project_id, type: config.report_type, skipped: true, reason: "ya cubierto por otra pasada" });
+      continue;
+    }
+
+    // Distinguir en qué fase se rompe no es un lujo: si falla la GENERACIÓN,
+    // no salió ningún correo y liberar la reserva es seguro. Si falla el
+    // ENVÍO, el correo pudo haber salido igual (un timeout contra Resend no
+    // dice si el mensaje se entregó), así que NO se libera. Ante la duda,
+    // preferimos un informe que no se reintenta —y que queda como 'failed'—
+    // antes que un cliente recibiendo el mismo correo dos veces.
+    let faseEnvio = false;
+    let generated = null;
+    try {
+      generated = await generateReport({
+        projectId: config.project_id,
+        reportType: config.report_type,
+        range,
+        inicioMs,
+      });
+      faseEnvio = true;
+      await sendAndArchive({
+        supabase,
+        projectId: config.project_id,
+        reportType: config.report_type,
+        generated,
+        recipients: config.recipients,
+        range,
+      });
+
+      // No hace falta marcar last_sent: la reserva de arriba ya lo dejó en el
+      // instante de la ocurrencia. Marcarlo aquí era el punto débil del
+      // diseño anterior — si esa escritura fallaba, el informe ya había
+      // salido y podía volver a salir.
+
+      await cerrarTurno(supabase, cupo.id, { estado: "ok", ...usoDe(generated) });
+      results.push({
+        project_id: config.project_id,
+        type: config.report_type,
+        ok: true,
+        sent_to: config.recipients.length,
+        range: `${range.weekStart} -> ${range.weekEnd}`,
+      });
+    } catch (err) {
+      console.error(`[cron] ${config.report_type} fallo:`, err?.message);
+      if (faseEnvio) {
+        console.error(`[cron] ${config.report_type} falló durante el envío; NO se libera la reserva porque el correo pudo haber salido.`);
+      } else {
+        // Falló generando: no hay correo posible. Se suelta la reserva para
+        // que el siguiente tick lo reintente dentro de la ventana, en vez de
+        // perder el informe hasta el próximo periodo.
+        await liberarOcurrencia(supabase, config, ocurrencia);
+      }
+      await cerrarTurno(supabase, cupo.id, { estado: "fallido", detalle: String(err?.message || err).slice(0, 500), ...usoDe(generated) });
+      await anotarFallo(supabase, config, range, faseEnvio ? "falló el envío" : "falló la generación");
+      results.push({
+        project_id: config.project_id,
+        type: config.report_type,
+        error: faseEnvio ? "falló el envío" : "falló la generación",
+      });
+    }
   }
 
-  const authHeader = req.headers.authorization;
-  if (authHeader !== `Bearer ${cronSecret}`) {
-    return res.status(401).json({ error: "Unauthorized" });
+  if (diferidos) {
+    console.warn(`[cron] ${diferidos} informe(s) diferidos por presupuesto; la ventana de ${TOLERANCIA_HORAS} h permite recogerlos en los siguientes ticks.`);
   }
+  return { source, results, deferred: diferidos };
+}
 
+// Abre las retros de sprints cerrados o con end_date + 3 días. La lista ya viene de
+// la base filtrada por plan, ordenada y con tope; lo que no quepa, a la hora siguiente.
+async function abrirRetros(supabase, inicioMs) {
+  const { data: retros, error } = await supabase.rpc("retros_pendientes", {
+    p_dias: RETRO_ANTIGUEDAD_MAX_DIAS, p_limite: RETROS_POR_PASADA,
+  });
+  if (error) {
+    console.error("[cron] no se pudieron leer las retros pendientes:", error.message);
+    return;
+  }
+  for (const { sprint_id: sprintId, motivo: trigger } of retros || []) {
+    if (Date.now() - inicioMs + RETRO_TIMEOUT_MS > FIN_ETAPAS_MS) break;
+    try {
+      const r = await fetchWithTimeout(`${getAppBaseUrl()}/api/open-retro`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Cron-Secret": process.env.CRON_SECRET },
+        body: JSON.stringify({ sprintId, trigger }),
+      }, RETRO_TIMEOUT_MS);
+      if (r.ok) console.log(`[cron] Retro abierta para sprint ${sprintId} (${trigger})`);
+      else console.warn(`[cron] No pude abrir retro sprint ${sprintId}: HTTP ${r.status}`);
+    } catch (e) {
+      console.warn(`[cron] No pude abrir retro sprint ${sprintId}:`, e?.message);
+    }
+  }
+}
+
+async function avisarAlHub(inicioMs) {
   // ── H-048: Drain del outbox de notificaciones al hub ────────────────────
-  // Se ejecuta ANTES de los jobs de reportes. Usa service_role (createAdminClient)
+  // Va DESPUÉS de los informes y las retros. Usa service_role (createAdminClient)
   // porque hub_outbox tiene RLS activado y revoca el acceso a todos los roles
   // excepto service_role. El bloque está envuelto en su propio try/catch para que
-  // un fallo del drain NUNCA interrumpa los jobs de reportes que siguen.
+  // un fallo del drain NUNCA interrumpa el resto del cron.
+  // Solo se reclaman los avisos que caben en el tiempo que queda.
+  const caben = Math.min(HUB_AVISOS_POR_PASADA, Math.floor((FIN_ETAPAS_MS - (Date.now() - inicioMs)) / HUB_AVISO_MS));
+  if (caben < 1) return;
   try {
     const adminHub = createAdminClient();
     if (!adminHub) {
@@ -428,7 +619,7 @@ export default async function handler(req, res) {
 
       // hub_outbox_claim bloquea las filas con FOR UPDATE SKIP LOCKED para que
       // dos invocaciones del cron solapadas no procesen el mismo registro.
-      const { data: items, error: claimErr } = await adminHub.rpc("hub_outbox_claim", { p_limit: 5 });
+      const { data: items, error: claimErr } = await adminHub.rpc("hub_outbox_claim", { p_limit: caben });
       if (claimErr) {
         // 42883 = función no existe (migración 038 aún no aplicada): silencioso.
         if (claimErr.code !== "42883") {
@@ -520,200 +711,64 @@ export default async function handler(req, res) {
     // NUNCA propaga: el drain es auxiliar, no puede cortar los reportes.
     console.error("[cron:hub_drain] excepción no esperada (drain abortado):", drainErr?.message);
   }
+}
 
+async function mantenerActiva(supabase) {
+  // ── Keep-alive de Supabase Free (ping cada >=6 días) ──
+  try {
+    const { data: ka } = await supabase
+      .from("_keepalive")
+      .select("pinged_at")
+      .eq("id", 1)
+      .maybeSingle();
+    const daysSince = ka?.pinged_at
+      ? (Date.now() - new Date(ka.pinged_at).getTime()) / 86_400_000
+      : 999;
+    if (daysSince >= 6) {
+      const chars = [".", ",", "*", "·", "~", ":"];
+      const ch = chars[Math.floor(Math.random() * chars.length)];
+      await supabase.from("_keepalive").update({ ch, pinged_at: new Date().toISOString() }).eq("id", 1);
+      console.log("[cron] keepalive ping:", ch);
+    }
+  } catch (kaErr) {
+    console.warn("[cron] keepalive skipped:", kaErr?.message);
+  }
+}
+
+export default async function handler(req, res) {
+  const inicioMs = Date.now();
+  const cronSecret = process.env.CRON_SECRET;
+  if (!cronSecret) {
+    return res.status(503).json({ error: "Cron is not configured" });
+  }
+  if (!secretoValido(req.headers.authorization, `Bearer ${cronSecret}`)) {
+    return res.status(401).json({ error: "Unauthorized" });
+  }
+
+  // Los informes van primero. Cada etapa mide el tiempo desde aquí y el fallo de
+  // una no impide las siguientes.
+  let informes = null;
   try {
     const supabase = createSupabase(null, { admin: true });
-
-    // ── Keep-alive de Supabase Free (ping cada >=6 días) ──
     try {
-      const { data: ka } = await supabase
-        .from("_keepalive")
-        .select("pinged_at")
-        .eq("id", 1)
-        .maybeSingle();
-      const daysSince = ka?.pinged_at
-        ? (Date.now() - new Date(ka.pinged_at).getTime()) / 86_400_000
-        : 999;
-      if (daysSince >= 6) {
-        const chars = [".", ",", "*", "·", "~", ":"];
-        const ch = chars[Math.floor(Math.random() * chars.length)];
-        await supabase.from("_keepalive").update({ ch, pinged_at: new Date().toISOString() }).eq("id", 1);
-        console.log("[cron] keepalive ping:", ch);
-      }
-    } catch (kaErr) {
-      console.warn("[cron] keepalive skipped:", kaErr?.message);
+      informes = await enviarInformes(supabase, inicioMs);
+    } catch (err) {
+      console.error("[cron] informes:", err);
     }
-
-    // ── Abrir retros de sprints cerrados o con end_date+3d ──
-    // Cada hora chequea sprints elegibles y dispara /api/open-retro.
     try {
-      const cutoff = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000)
-        .toISOString().slice(0, 10);
-
-      // Tope de antigüedad: sin él, al activar team_pulse en un proyecto se abrían
-      // (y se notificaban por correo) las retros de todos sus sprints viejos de golpe.
-      // Fecha civil de Colombia (UTC-5, sin horario de verano) para que el límite no corra un día a partir de las 19:00.
-      const limiteAntiguedad = new Date(Date.now() - 5 * 60 * 60 * 1000 - RETRO_ANTIGUEDAD_MAX_DIAS * 24 * 60 * 60 * 1000)
-        .toISOString().slice(0, 10);
-
-      // Sprints elegibles: (status='closed' OR end_date <= cutoff) y que hayan
-      // terminado en los últimos RETRO_ANTIGUEDAD_MAX_DIAS, sin período de retro abierto todavía.
-      const { data: candidates } = await supabase
-        .from("sprints")
-        .select("id, project_id, name, end_date, status")
-        .or(`status.eq.closed,end_date.lte.${cutoff}`)
-        .gte("end_date", limiteAntiguedad);
-
-      for (const sp of candidates || []) {
-        const { data: existing } = await supabase
-          .from("sprint_retro_periods")
-          .select("id")
-          .eq("sprint_id", sp.id)
-          .maybeSingle();
-        if (existing) continue;
-
-        // Solo si el proyecto tiene la feature 'team_pulse'.
-        const { data: feat } = await supabase.rpc("project_has_feature", {
-          p_project_id: sp.project_id, p_feature: "team_pulse",
-        });
-        if (feat !== true) continue;
-
-        const trigger = sp.status === "closed" ? "sprint_closed" : "end_date_passed";
-        try {
-          await fetchWithTimeout(`${getAppBaseUrl()}/api/open-retro`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json", "X-Cron-Secret": process.env.CRON_SECRET },
-            body: JSON.stringify({ sprintId: sp.id, trigger }),
-          }, 25000);
-          console.log(`[cron] Retro abierta para sprint ${sp.id} (${trigger})`);
-        } catch (e) {
-          console.warn(`[cron] No pude abrir retro sprint ${sp.id}:`, e?.message);
-        }
-      }
-    } catch (retroErr) {
-      console.warn("[cron] retros skipped:", retroErr?.message);
+      await abrirRetros(supabase, inicioMs);
+    } catch (err) {
+      console.error("[cron] retros:", err);
     }
-
-    const { source, configs } = await loadConfigs(supabase);
-    if (!configs.length) {
-      return res.status(200).json({ skipped: true, reason: "No report configs found", source });
-    }
-
-    const results = [];
-    // La función tiene maxDuration 300 s (vercel.json) y un informe con IA puede
-    // comerse casi todo. Si no queda margen NO se empieza otro: se deja para el
-    // siguiente tick horario, que sigue dentro de la ventana de tolerancia.
-    // Antes se intentaban todos en serie y Vercel mataba la función a mitad, sin
-    // log y sin fila en report_history.
-    let diferidos = 0;
-
-    for (const config of configs) {
-      if (!Array.isArray(config.recipients) || !config.recipients.length) {
-        results.push({ project_id: config.project_id, type: config.report_type, skipped: true, reason: "Sin destinatarios" });
-        continue;
-      }
-
-      const ocurrencia = ocurrenciaPendiente(config);
-      if (!ocurrencia) {
-        results.push({ project_id: config.project_id, type: config.report_type, skipped: true, reason: "No toca ahora" });
-        continue;
-      }
-
-      if (Date.now() - INICIO_MS > PRESUPUESTO_MS) {
-        diferidos++;
-        results.push({
-          project_id: config.project_id, type: config.report_type,
-          deferred: true, reason: `sin presupuesto en esta pasada; se reintenta dentro de la ventana de ${TOLERANCIA_HORAS} h`,
-        });
-        continue;
-      }
-
-      // Reserva antes de gastar un céntimo de IA.
-      const { reservada, error: resErr } = await reservarOcurrencia(supabase, config, ocurrencia);
-      if (resErr) {
-        console.error(`[cron] no se pudo reservar ${config.report_type} (proyecto ${config.project_id}):`, resErr.message);
-        results.push({ project_id: config.project_id, type: config.report_type, error: "reserva fallida: " + resErr.message });
-        continue;
-      }
-      if (!reservada) {
-        results.push({ project_id: config.project_id, type: config.report_type, skipped: true, reason: "ya cubierto por otra pasada" });
-        continue;
-      }
-
-      const range = computeRange(config);
-      // Distinguir en qué fase se rompe no es un lujo: si falla la GENERACIÓN,
-      // no salió ningún correo y liberar la reserva es seguro. Si falla el
-      // ENVÍO, el correo pudo haber salido igual (un timeout contra Resend no
-      // dice si el mensaje se entregó), así que NO se libera. Ante la duda,
-      // preferimos un informe que no se reintenta —y que queda como 'failed'—
-      // antes que un cliente recibiendo el mismo correo dos veces.
-      let faseEnvio = false;
-      try {
-        const generated = await generateReport({
-          projectId: config.project_id,
-          reportType: config.report_type,
-          range,
-        });
-        faseEnvio = true;
-        await sendAndArchive({
-          supabase,
-          projectId: config.project_id,
-          reportType: config.report_type,
-          generated,
-          recipients: config.recipients,
-          range,
-        });
-
-        // No hace falta marcar last_sent: la reserva de arriba ya lo dejó en el
-        // instante de la ocurrencia. Marcarlo aquí era el punto débil del
-        // diseño anterior — si esa escritura fallaba, el informe ya había
-        // salido y podía volver a salir.
-
-        results.push({
-          project_id: config.project_id,
-          type: config.report_type,
-          ok: true,
-          sent_to: config.recipients.length,
-          range: `${range.weekStart} -> ${range.weekEnd}`,
-        });
-      } catch (err) {
-        console.error(`[cron] ${config.report_type} fallo:`, err?.message);
-        if (faseEnvio) {
-          console.error(`[cron] ${config.report_type} falló durante el envío; NO se libera la reserva porque el correo pudo haber salido.`);
-        } else {
-          // Falló generando: no hay correo posible. Se suelta la reserva para
-          // que el siguiente tick lo reintente dentro de la ventana, en vez de
-          // perder el informe hasta el próximo periodo.
-          await liberarOcurrencia(supabase, config, ocurrencia);
-        }
-        // Deja rastro EN LA BASE, no solo en logs efimeros. El check constraint
-        // de report_history contempla status='failed' y hasta hoy nadie lo
-        // escribia nunca: 16 informes generados y 0 fallidos registrados no
-        // significaba que ninguno fallara, sino que no habia forma de saberlo.
-        const { error: logErr } = await supabase.from("report_history").insert({
-          project_id: config.project_id,
-          report_type: config.report_type,
-          period_start: range?.weekStart ?? null,
-          period_end: range?.weekEnd ?? null,
-          status: "failed",
-          plain_text: String(err?.message || err).slice(0, 2000),
-        });
-        if (logErr) console.error("[cron] tampoco se pudo registrar el fallo:", logErr.message);
-        results.push({
-          project_id: config.project_id,
-          type: config.report_type,
-          error: err?.message,
-        });
-      }
-    }
-
-    if (diferidos) {
-      console.warn(`[cron] ${diferidos} informe(s) diferidos por presupuesto; la ventana de ${TOLERANCIA_HORAS} h permite recogerlos en los siguientes ticks.`);
-    }
-
-    return res.status(200).json({ ok: true, source, results, deferred: diferidos });
+    await avisarAlHub(inicioMs);
+    await mantenerActiva(supabase);
   } catch (err) {
     console.error("[cron] Error:", err);
-    return res.status(500).json({ error: err.message });
   }
+
+  if (!informes) return res.status(500).json({ error: "Error interno" });
+  if (!informes.results.length) {
+    return res.status(200).json({ skipped: true, reason: "No report configs found", source: informes.source });
+  }
+  return res.status(200).json({ ok: true, ...informes });
 }

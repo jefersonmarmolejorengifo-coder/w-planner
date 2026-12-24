@@ -10,6 +10,11 @@
 //     el acceso premium que ese cobro había otorgado (ver handlePagoReembolsado
 //     para el razonamiento completo — w-planner no tiene ledger de pagos, así
 //     que la revocación se basa en `users_premium.metadata.hub_evento_id`).
+//   - `suscripcion.cancelada` / `pausada` / `reactivada`: se anotan como hechos.
+//
+// QUIÉN decide el plan: la base. Cada aviso queda una vez en
+// `hub_suscripcion_hechos` y un disparador recalcula users_premium desde todos
+// (migración 20261222150000), así que el orden de llegada no cambia el resultado.
 //
 // POR QUÉ no necesita hub_outbox ni notificarPagoAlHub:
 //   El Hub ya atribuyó la comisión al afiliado correspondiente antes de notificar.
@@ -73,6 +78,13 @@ const PLAN_HUB_A_INTERNO = {
   pro:       "pro_solo",
   proteam:   "pro_team",
   propower:  "pro_power",
+};
+
+/** Avisos que solo se anotan; la base decide qué hacen con el plan. */
+const TIPO_DE_HECHO = {
+  "suscripcion.cancelada":  "cancelacion",
+  "suscripcion.pausada":    "pausa",
+  "suscripcion.reactivada": "reactivacion",
 };
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -165,7 +177,7 @@ function verifyHubSignature(secret, appSlug, timestampHeader, rawBody, receivedS
  * POST /api/webhooks/hub
  *
  * Receptor del cable saliente Hub→w-planner (protocolo X-Hub-Version: 1).
- * Maneja `suscripcion.cobrada` y `pago.reembolsado`; otros eventos se aceptan
+ * Maneja los cinco avisos del Hub sobre cobros y suscripciones; otros se aceptan
  * con 200+skipped para forward-compat (no romper con 4xx cuando el Hub añada
  * eventos nuevos).
  *
@@ -340,10 +352,8 @@ export default async function handler(req, res) {
   }
 
   // ── 7. Dispatch por tipo de evento ─────────────────────────────────────────
-  // Manejamos 'suscripcion.cobrada' y 'pago.reembolsado'. Otros eventos se
-  // aceptan con 200 + skipped para forward-compat: cuando el Hub añada eventos
-  // nuevos (ej. 'suscripcion.cancelada'), no rompemos con 4xx/5xx que causarían
-  // reintentos infinitos sin posibilidad de éxito.
+  // Los que no manejamos se aceptan con 200 + skipped (forward-compat): un
+  // 4xx/5xx causaría reintentos infinitos sin posibilidad de éxito.
   if (!payload.evento) {
     return res.status(400).json({ error: "missing_evento" });
   }
@@ -354,6 +364,10 @@ export default async function handler(req, res) {
 
   if (payload.evento === "pago.reembolsado") {
     return handlePagoReembolsado(req, res, payload);
+  }
+
+  if (TIPO_DE_HECHO[payload.evento]) {
+    return handleCambioSuscripcion(req, res, payload);
   }
 
   console.log("[hub-webhook] evento no manejado (forward-compat):", payload.evento);
@@ -464,13 +478,12 @@ async function handleSuscripcionCobrada(req, res, payload) {
     const emailNorm = (payload.cliente_email || "").trim().toLowerCase();
     const emailMask = maskEmail(emailNorm);
 
-    const { data: userId, error: uidError } = await admin
-      .rpc("get_user_id_by_email", { p_email: emailNorm });
+    const { userId, error: uidError } = await resolverUsuario(admin, payload);
 
     if (uidError) {
       // Error real de BD (conexión, función no existe, permisos).
       // Revertimos candado para que el Hub pueda reintentar.
-      console.error("[hub-webhook] error en RPC get_user_id_by_email:", uidError.message);
+      console.error("[hub-webhook] error resolviendo el usuario:", uidError.message);
       await revertirEvento(admin, eventoId);
       return res.status(500).json({ error: "db_error" });
     }
@@ -516,7 +529,8 @@ async function handleSuscripcionCobrada(req, res, payload) {
     //   - user_id          : clave de conflicto
     //   - tier             : tier interno del plan cobrado
     //   - status           : 'active' (Wompi confirmó el cobro exitoso)
-    //   - current_period_end: proximo_cobro del Hub (o null si no viene)
+    //   - current_period_end: acceso_hasta, o proximo_cobro si no viene (o null).
+    //                         La base lo lleva al final de ese día en Colombia.
     //   - last_payment_at  : fecha del cobro (payload.fecha o ahora como fallback)
     //   - metadata         : merge con info del proveedor + evento del Hub
     //
@@ -537,7 +551,7 @@ async function handleSuscripcionCobrada(req, res, payload) {
       user_id:            userId,
       tier:               tierInterno,
       status:             "active",
-      current_period_end: payload.proximo_cobro ?? null,
+      current_period_end: payload.acceso_hasta ?? payload.proximo_cobro ?? null,
       last_payment_at:    payload.fecha ?? new Date().toISOString(),
       metadata: {
         provider:        "wompi-hub",
@@ -546,6 +560,10 @@ async function handleSuscripcionCobrada(req, res, payload) {
         plan_nombre:     payload.plan_nombre ?? null,
         monto_cop:       payload.monto_cop  ?? null,
         last_event:      "suscripcion.cobrada",
+        // Para el registro de hechos: de qué suscripción es y cuándo ocurrió de
+        // verdad (null = el aviso no lo dice; last_payment_at usa entonces ahora).
+        hub_suscripcion_id: payload.suscripcion_id ?? null,
+        hub_fecha:          payload.fecha ?? null,
       },
     };
 
@@ -715,38 +733,24 @@ async function handlePagoReembolsado(req, res, payload) {
 
   // claimResult === 'claimed': somos el procesador designado.
   try {
-    // ── Paso 2: Resolver usuario por email ────────────────────────────────
-    // cliente_email es nullable en la SPEC. w-planner resuelve identidad
-    // exclusivamente por email (igual que handleSuscripcionCobrada; no usa
-    // app_cliente_ref). Sin email no hay forma de ubicar al usuario: parquear.
-    const emailRaw = payload.cliente_email;
-    if (!emailRaw || typeof emailRaw !== "string") {
-      console.warn("[hub-webhook] pago.reembolsado sin cliente_email:", { evento_id: eventoId });
-      await parquearEvento(admin, payload, "cliente_email_ausente");
-      await marcarEventoProcesado(admin, eventoId);
-      return res.status(200).json({ ok: true, parked: "cliente_email_ausente" });
-    }
-
-    const emailNorm = emailRaw.trim().toLowerCase();
-    const emailMask = maskEmail(emailNorm);
-
-    const { data: userId, error: uidError } = await admin
-      .rpc("get_user_id_by_email", { p_email: emailNorm });
+    // ── Paso 2: Resolver usuario ──────────────────────────────────────────
+    // cliente_email es nullable en la SPEC: sin él se busca por el cobro original
+    // o la suscripción, si ya los conocemos. Si no, se aparca.
+    const emailMask = maskEmail(payload.cliente_email);
+    const { userId, error: uidError } = await resolverUsuario(admin, payload);
 
     if (uidError) {
-      console.error("[hub-webhook] error en RPC get_user_id_by_email (reembolso):", uidError.message);
+      console.error("[hub-webhook] error resolviendo el usuario (reembolso):", uidError.message);
       await revertirEvento(admin, eventoId);
       return res.status(500).json({ error: "db_error" });
     }
 
     if (!userId) {
-      console.warn("[hub-webhook] pago.reembolsado: email no encontrado en auth.users:", {
-        email: emailMask,
-        evento_id: eventoId,
-      });
-      await parquearEvento(admin, payload, "user_not_found");
+      const motivo = payload.cliente_email ? "user_not_found" : "cliente_email_ausente";
+      console.warn("[hub-webhook] pago.reembolsado sin usuario conocido, aparcado:", { motivo, email: emailMask, evento_id: eventoId });
+      await parquearEvento(admin, payload, motivo);
       await marcarEventoProcesado(admin, eventoId);
-      return res.status(200).json({ ok: true, parked: "user_not_found" });
+      return res.status(200).json({ ok: true, parked: motivo });
     }
 
     // ── Paso 3: Leer el estado premium actual del usuario ──────────────────
@@ -767,6 +771,19 @@ async function handlePagoReembolsado(req, res, payload) {
       return res.status(500).json({ error: "db_error" });
     }
 
+    // Salvo cuando el UPDATE de abajo lo registra (vía disparador), el reembolso se
+    // anota aquí: puede ser de un cobro cuyo aviso aún no ha llegado.
+    const cortesia = premiumRow?.metadata?.grant === "comp";
+    const esVigente = premiumRow?.metadata?.hub_evento_id === payload.evento_id_original && !cortesia;
+    if (!esVigente || (premiumRow.status === "cancelled" && premiumRow.tier === "free")) {
+      const { error: hechoError } = await registrarHecho(admin, userId, payload, "reembolso");
+      if (hechoError) {
+        console.error("[hub-webhook] no se pudo anotar el reembolso:", hechoError.message, { evento_id: eventoId });
+        await revertirEvento(admin, eventoId);
+        return res.status(500).json({ error: "db_error" });
+      }
+    }
+
     if (!premiumRow) {
       // El usuario existe en auth.users pero nunca tuvo fila en users_premium
       // (nunca pagó por ningún canal). Nada que revocar.
@@ -780,12 +797,13 @@ async function handlePagoReembolsado(req, res, payload) {
 
     const grantingEventId = premiumRow.metadata?.hub_evento_id ?? null;
 
-    if (grantingEventId !== payload.evento_id_original) {
+    if (!esVigente) {
       // El acceso vigente NO fue otorgado por el cobro que se está reembolsando
       // (nunca llegó vía Hub —p.ej. paga por MP—, o un cobro posterior ya lo
       // reemplazó). Revocar aquí mataría una suscripción legítima y distinta
       // de la que el admin quiso reembolsar. Se parquea para revisión manual
-      // en vez de actuar a ciegas.
+      // en vez de actuar a ciegas. Una cortesía tampoco se revoca: conserva en
+      // metadata el cobro que tuvo antes, pero no la sostiene.
       console.warn("[hub-webhook] pago.reembolsado: el cobro reembolsado no otorgó el acceso vigente:", {
         email: emailMask,
         evento_id: eventoId,
@@ -886,7 +904,116 @@ async function handlePagoReembolsado(req, res, payload) {
   }
 }
 
+// ── handleCambioSuscripcion ───────────────────────────────────────────────────
+
+/**
+ * Cancelación, pausa y reactivación. Solo se anota el hecho: la base conserva
+ * tier y fecha pagada y decide el estado con todos los avisos del usuario.
+ *
+ * La pausa por mora no se anota: el plan sigue con la gracia que ya tiene. Un
+ * motivo ausente es una pausa voluntaria.
+ */
+async function handleCambioSuscripcion(req, res, payload) {
+  const eventoId = payload.evento_id;
+  const admin = createAdminClient();
+  if (!admin) {
+    console.error("[hub-webhook] Supabase no configurado (createAdminClient devolvió null)");
+    return res.status(503).json({ error: "supabase_not_configured" });
+  }
+
+  const { data: claimResult, error: claimError } = await admin
+    .rpc("hub_reclamar_evento", { p_evento_id: eventoId, p_evento_tipo: payload.evento });
+  if (claimError) {
+    console.error("[hub-webhook] error al reclamar evento:", claimError.message, { evento_id: eventoId });
+    return res.status(500).json({ error: "db_error" });
+  }
+  if (claimResult === "duplicate") return res.status(200).json({ ok: true, duplicate: true });
+  // 409 y no 200: el auto-sanado depende de que llegue un reintento.
+  if (claimResult === "in_flight") return res.status(409).json({ ok: false, in_flight: true, retry: true });
+
+  try {
+    if (payload.evento === "suscripcion.pausada" && payload.motivo === "morosidad") {
+      await marcarEventoProcesado(admin, eventoId);
+      return res.status(200).json({ ok: true, skipped: "morosidad_conserva_gracia" });
+    }
+
+    const { userId, error: uidError } = await resolverUsuario(admin, payload);
+    if (uidError) {
+      console.error("[hub-webhook] error resolviendo el usuario:", uidError.message, { evento_id: eventoId });
+      await revertirEvento(admin, eventoId);
+      return res.status(500).json({ error: "db_error" });
+    }
+    if (!userId) {
+      // El próximo cobro de esta suscripción lo recoge de la tabla de parqueo.
+      const motivo = payload.cliente_email ? "user_not_found" : "cliente_email_ausente";
+      console.warn(`[hub-webhook] ${payload.evento} sin usuario conocido, aparcado:`, { motivo, evento_id: eventoId });
+      if (!(await parquearEvento(admin, payload, motivo))) {
+        await revertirEvento(admin, eventoId); // sin aparcar se perdería: que reintente
+        return res.status(500).json({ error: "db_error" });
+      }
+      await marcarEventoProcesado(admin, eventoId);
+      return res.status(200).json({ ok: true, parked: motivo });
+    }
+
+    const { error: hechoError } = await registrarHecho(admin, userId, payload, TIPO_DE_HECHO[payload.evento]);
+    if (hechoError) {
+      console.error("[hub-webhook] no se pudo anotar el aviso:", hechoError.message, { evento_id: eventoId });
+      await revertirEvento(admin, eventoId);
+      return res.status(500).json({ error: "db_error" });
+    }
+
+    await marcarEventoProcesado(admin, eventoId);
+    console.log("[hub-webhook] aviso anotado:", { evento: payload.evento, evento_id: eventoId });
+    return res.status(200).json({ ok: true });
+  } catch (err) {
+    console.error("[hub-webhook] excepción inesperada:", err?.message, { evento_id: eventoId });
+    await revertirEvento(admin, eventoId);
+    return res.status(500).json({ error: "internal error" });
+  }
+}
+
 // ── Helpers internos ──────────────────────────────────────────────────────────
+
+/**
+ * De quién es el aviso: primero por lo que ya sabemos (la suscripción o, en un
+ * reembolso, el cobro original), después por correo.
+ *
+ * @returns {Promise<{ userId: string|null, error: object|null }>}
+ */
+async function resolverUsuario(admin, payload) {
+  const pistas = [
+    ["suscripcion_id", payload.suscripcion_id],
+    ["evento_id", payload.evento_id_original],
+  ];
+  for (const [columna, valor] of pistas) {
+    if (!valor || typeof valor !== "string") continue;
+    const { data, error } = await admin.from("hub_suscripcion_hechos").select("user_id").eq(columna, valor);
+    if (error) return { userId: null, error };
+    const ids = new Set((Array.isArray(data) ? data : []).map((h) => h.user_id));
+    if (ids.size === 1) return { userId: [...ids][0], error: null };
+  }
+
+  const email = typeof payload.cliente_email === "string" ? payload.cliente_email.trim().toLowerCase() : "";
+  if (!email) return { userId: null, error: null };
+  const { data, error } = await admin.rpc("get_user_id_by_email", { p_email: email });
+  return { userId: data ?? null, error: error ?? null };
+}
+
+/** Anota el aviso una sola vez; la base recalcula el plan al insertarlo. */
+async function registrarHecho(admin, userId, payload, tipo) {
+  return admin.from("hub_suscripcion_hechos").upsert(
+    {
+      user_id:         userId,
+      evento_id:       payload.evento_id,
+      tipo,
+      suscripcion_id:  payload.suscripcion_id ?? null,
+      fecha:           payload.fecha ?? null,
+      evento_original: tipo === "reembolso" ? payload.evento_id_original : null,
+      datos:           { motivo: payload.motivo ?? null },
+    },
+    { onConflict: "user_id,evento_id", ignoreDuplicates: true },
+  );
+}
 
 /**
  * Revierte el candado de idempotencia actualizando el estado a 'revertido'.
@@ -977,6 +1104,7 @@ async function marcarEventoProcesado(admin, eventoId) {
  * @param {import('@supabase/supabase-js').SupabaseClient} admin
  * @param {object} payload  Payload completo del Hub
  * @param {string} motivo   Para logging únicamente
+ * @returns {Promise<boolean>}  Si quedó guardado
  */
 async function parquearEvento(admin, payload, motivo) {
   // Clonar el payload y eliminar cliente_email para no duplicar PII en el JSONB.
@@ -1004,6 +1132,7 @@ async function parquearEvento(admin, payload, motivo) {
         motivo,
       });
     }
+    return !error;
   } catch (e) {
     // Fail-open: el parqueo es best-effort. El candado quedará 'procesado'
     // (marcado después de esta llamada), así que el evento no causará reintentos.
@@ -1012,6 +1141,7 @@ async function parquearEvento(admin, payload, motivo) {
       evento_id: payload.evento_id,
       motivo,
     });
+    return false;
   }
 }
 

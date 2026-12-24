@@ -54,6 +54,18 @@ export default function PlansLauncher({ variant = "header" }) {
           throw new Error(`Plan "${tier}" no está disponible en el nuevo checkout.`);
         }
 
+        // Con una suscripción viva en Mercado Pago no se abre el pago del Hub:
+        // pagaría dos veces. Solo un `false` del servidor lo permite.
+        const res = await fetch('/api/subscription-portal', { headers: await getAuthJsonHeaders(), signal: AbortSignal.timeout(8000) });
+        const { mp_viva } = await res.json();
+        if (mp_viva !== false) {
+          setBusy(false);
+          toast(mp_viva === true
+            ? 'Ya tienes una suscripción por Mercado Pago. Primero cancélala desde tu plan (en Configuración) y luego vuelve a comprar.'
+            : 'No pudimos comprobar tus suscripciones, así que no abrimos el pago. Intenta de nuevo.', { type: 'error' });
+          return;
+        }
+
         // Seguridad M-3: validamos el host antes de usarlo para construir la URL
         // de pago. Si VITE_HUB_CHECKOUT_BASE contiene un host fuera del dominio
         // softatumedida.com (por config incorrecta o variable comprometida), caemos
@@ -67,7 +79,7 @@ export default function PlansLauncher({ variant = "header" }) {
             if (parsedHost === 'panel.softatumedida.com' || parsedHost.endsWith('.softatumedida.com')) {
               HUB = rawBase;
             }
-          } catch (_) {
+          } catch {
             // URL inválida: se mantiene el default seguro
           }
         }

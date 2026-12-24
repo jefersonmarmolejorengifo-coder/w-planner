@@ -15,23 +15,22 @@ const ROLE_LABELS = {
   participant: { label: "Participante", emoji: "💪", color: "#ec6c04" },
 };
 
-export default function RoleAssignmentSection({ supabase, projectId, currentUserId }) {
+export default function RoleAssignmentSection({ supabase, projectId }) {
   const [members, setMembers] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [savingFor, setSavingFor] = useState(null);
   const [okFor, setOkFor] = useState(null);
 
-  const load = async () => {
+  useEffect(() => {
     if (!projectId) return;
-    setLoading(true);
-    const { data, error: e } = await supabase.rpc("project_members_with_role", { p_project_id: projectId });
-    if (e) setError(e.message);
-    else setMembers(data || []);
-    setLoading(false);
-  };
-
-  useEffect(() => { load(); }, [projectId]);
+    (async () => {
+      const { data, error: e } = await supabase.rpc("project_members_with_role", { p_project_id: projectId });
+      if (e) setError(e.message);
+      else setMembers(data || []);
+      setLoading(false);
+    })();
+  }, [projectId, supabase]);
 
   const changeRole = async (m, newRole) => {
     if (newRole === m.role) return;

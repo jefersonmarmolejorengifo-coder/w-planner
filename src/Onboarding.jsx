@@ -440,8 +440,8 @@ export default function Onboarding({ supabase, authUser, activeTab, setActiveTab
   // de "usar la variable antes de declararla" que da el linter con closures
   // dentro de un IIFE async, aunque en tiempo de ejecución no hay problema
   // real (los efectos corren después del render, cuando patch ya existe).
-  const patch = async (changes) => {
-    setState(prev => ({ ...(prev || {}), ...changes }));
+  const pintar = (changes) => setState(prev => ({ ...(prev || {}), ...changes }));
+  const guardar = async (changes) => {
     if (!authUser?.id || !supabase) return;
     // El estado ya se pintó de forma optimista arriba. Si la escritura falla, el
     // avance del onboarding se pierde al recargar: al menos que quede la traza.
@@ -459,6 +459,8 @@ export default function Onboarding({ supabase, authUser, activeTab, setActiveTab
       console.error("[Onboarding] no se pudo guardar el avance", changes, error);
     }
   };
+
+  const patch = (changes) => { pintar(changes); return guardar(changes); };
 
   // Carga estado global (current_step, completed_at) + role del proyecto actual.
   //
@@ -529,13 +531,22 @@ export default function Onboarding({ supabase, authUser, activeTab, setActiveTab
   // Soporte para "Volver a ver tour" / "ver otro onboarding" desde el header.
   // forceRole permite ver el tour de cualquier rol; si no se pasa, usa el rol
   // efectivo del usuario.
+  // La parte visual se ajusta durante el render; guardar y avisar, en el efecto.
+  const reinicio = { current_step: 0, completed_at: null, skipped: false };
+  const forceTarget = (forceRole && TOUR_SCRIPTS[forceRole]) ? forceRole : effectiveRole;
+  const [forceVisto, setForceVisto] = useState(false);
+  if (!!forceOpen !== forceVisto) {
+    setForceVisto(!!forceOpen);
+    if (forceOpen && forceTarget && TOUR_SCRIPTS[forceTarget]) {
+      setViewRole(forceTarget);
+      pintar(reinicio);
+      setShouldShowTour(true);
+    }
+  }
   useEffect(() => {
     if (!forceOpen) return;
-    const target = (forceRole && TOUR_SCRIPTS[forceRole]) ? forceRole : effectiveRole;
-    if (target && TOUR_SCRIPTS[target]) {
-      setViewRole(target);
-      patch({ current_step: 0, completed_at: null, skipped: false });
-      setShouldShowTour(true);
+    if (forceTarget && TOUR_SCRIPTS[forceTarget]) {
+      guardar(reinicio);
     }
     onForceHandled?.();
   }, [forceOpen]);
@@ -607,8 +618,10 @@ function TourOverlay({ role, script, step, activeTab, setActiveTab, onNext, onBa
   }, [onSkip]);
 
   // Recalcula posición del target cuando cambia el paso o se hace scroll/resize.
+  if (!current?.target && rect) setRect(null);
+
   useLayoutEffect(() => {
-    if (!current?.target) { setRect(null); return; }
+    if (!current?.target) return;
     let attempts = 0;
     const tryFind = () => {
       const el = document.querySelector(current.target);

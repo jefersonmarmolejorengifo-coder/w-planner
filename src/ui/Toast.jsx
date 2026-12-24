@@ -15,7 +15,7 @@
  * z-index: 200000 — por encima de los modales de la app (máx ~100003)
  */
 
-import { createContext, useCallback, useContext, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 
 // ─── Contexto ────────────────────────────────────────────────────────────────
 
@@ -109,16 +109,34 @@ function ToastItem({ id, message, type, onRemove }) {
 export function ToastProvider({ children }) {
   const [items, setItems] = useState([]);
   const counter = useRef(0);
+  const timers = useRef(new Set());
+  const desmontado = useRef(false);
+
+  // Al desmontar se cancelan los temporizadores, y un toast() tardío no crea otros.
+  useEffect(() => {
+    desmontado.current = false;
+    const pendientes = timers.current;
+    return () => {
+      desmontado.current = true;
+      pendientes.forEach(clearTimeout);
+      pendientes.clear();
+    };
+  }, []);
 
   const remove = useCallback((id) => {
     setItems(prev => prev.filter(t => t.id !== id));
   }, []);
 
   const toast = useCallback((message, { type = "info" } = {}) => {
+    if (desmontado.current) return;
     const id = ++counter.current;
     setItems(prev => [...prev, { id, message, type }]);
     const delay = AUTO_DISMISS[type] ?? 4000;
-    setTimeout(() => remove(id), delay);
+    const timer = setTimeout(() => {
+      timers.current.delete(timer);
+      remove(id);
+    }, delay);
+    timers.current.add(timer);
   }, [remove]);
 
   return (

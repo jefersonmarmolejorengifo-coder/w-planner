@@ -1,12 +1,122 @@
 import { useState, useEffect } from "react";
 import { supabase } from "../../supabaseClient";
 import { getAuthJsonHeaders } from "../../lib/authHeaders";
+import { useConfirm } from "../../ui/ConfirmDialog";
+
+const DIA_MS = 86_400_000;
+const COLOMBIA_MS = 5 * 3_600_000; // UTC-5 fijo
+
+// Último día pagado, para mostrarlo. Las 00:00 UTC exactas son una fecha sin hora
+// (así la guardaba el Hub) y se leen por ese día; el resto, por su día en Colombia.
+const fechaLarga = (instante) => {
+  const d = new Date(instante);
+  return d.toLocaleDateString("es-CO", {
+    day: "numeric", month: "long", year: "numeric",
+    timeZone: d.getTime() % DIA_MS === 0 ? "UTC" : "America/Bogota",
+  });
+};
+
+// Suscripciones de Mercado Pago que ya no dan el plan y no consta que estén
+// canceladas (api/mp-webhook.js). 'anterior' es la de antes de una compra a medias.
+const suscripcionesPendientes = (plan) =>
+  Object.entries(plan?.metadata?.mp_retiradas || {})
+    .filter(([, estado]) => estado === "falta" || estado === "desconocida")
+    .map(([id]) => id);
+
+// Qué decirle a quien pausó o canceló y conserva días pagados. null si no aplica.
+const avisoDeBaja = (plan, otraCobra) => {
+  if (plan?.status !== "cancelled" || !plan.current_period_end) return null;
+  const hasta = fechaLarga(plan.current_period_end);
+  if (plan.metadata?.baja === "pausa") {
+    return `Tu plan está en pausa: lo conservas hasta el ${hasta}.${otraCobra ? "" : " No se te cobrará."}`;
+  }
+  if (plan.metadata?.baja === "reembolso") return `Conservas tu plan hasta el ${hasta}.`;
+  return `Cancelaste tu plan: lo conservas hasta el ${hasta}.`;
+};
+
+// ¿El plan da acceso hoy? Misma regla que plan_vigente en la base (20261222140000).
+const cierreDelDia = (ms) =>
+  Math.floor((ms % DIA_MS === 0 ? ms : ms - COLOMBIA_MS) / DIA_MS) * DIA_MS + DIA_MS + COLOMBIA_MS;
+const finDe = (p) => {
+  if (p.status === "active" && (p.metadata?.grant === "comp" || !p.current_period_end)) return Infinity;
+  const fechas = p.current_period_end ? [Date.parse(p.current_period_end)] : [];
+  if (p.last_payment_at && p.metadata?.provider !== "wompi-hub") {
+    const d = new Date(p.last_payment_at);
+    d.setUTCMonth(d.getUTCMonth() + 1);
+    fechas.push(d.getTime());
+  }
+  return Math.max(...fechas.map(cierreDelDia));
+};
+const daAcceso = (p) => {
+  if (p?.status !== "active" && !(p?.status === "cancelled" && p.tier !== "free")) return false;
+  return finDe(p) + (p.status === "active" ? 7 * DIA_MS : 0) > Date.now();
+};
+
+// El plan que el cliente tiene de verdad. La base decide cuál es (`tier`, de
+// plan_actual): la fila, el de Mercado Pago que quedó debajo (mp_debajo) o el del Hub.
+// Entre iguales, el que vence más tarde. Una cortesía manda sobre los demás.
+const planDelCliente = (fila, tier) => {
+  if (!fila || !tier) return fila;
+  const m = fila.metadata || {};
+  const esElVigente = (p) => p?.tier === tier && daAcceso(p);
+  if (m.grant === "comp" && esElVigente(fila)) return fila;
+
+  const deMp = (d) => {
+    // La devuelta sigue autorizada en Mercado Pago: puede volver a cobrar.
+    const otra = fila.status === "past_due" && fila.mp_preapproval_id !== d.mp_preapproval_id
+      && m.mp_retiradas?.[fila.mp_preapproval_id] !== "cancelada" ? { [fila.mp_preapproval_id]: "falta" } : {};
+    // Si la fila es del Hub, su suscripción se sigue nombrando.
+    const hubFila = m.provider === "wompi-hub" ? { hub_debajo: { status: fila.status, baja: m.baja } } : {};
+    return { ...d, metadata: { ...hubFila, mp_intentos: m.mp_intentos, mp_pendiente: m.mp_pendiente, ...d.metadata, mp_retiradas: { ...m.mp_retiradas, ...otra } } };
+  };
+  const hub = m.hub_debajo?.tier === tier ? m.hub_debajo : null;
+  // El plan del Hub, conservando lo que se sabe de la suscripción de Mercado Pago.
+  const delHub = {
+    tier, status: hub?.status ?? "active", current_period_end: hub?.current_period_end ?? null,
+    mp_preapproval_id: fila.status === "pending" || m.grant === "comp" ? null : fila.mp_preapproval_id,
+    metadata: {
+      mp_pendiente: m.mp_pendiente, mp_retiradas: m.mp_retiradas, provider: "wompi-hub", baja: hub?.baja,
+      mp_debajo: m.provider === "wompi-hub" ? m.mp_debajo : { metadata: { baja: m.baja } },
+    },
+  };
+
+  const candidatos = esElVigente(fila) ? [fila] : [];
+  for (let d = m.mp_debajo; d; d = d.metadata?.mp_debajo) if (esElVigente(d)) candidatos.push(deMp(d));
+  if (hub && esElVigente({ ...hub, metadata: {} })) candidatos.push(delHub);
+  // Sin candidato: el vigente es un plan del Hub que la fila no resume.
+  return candidatos.sort((a, b) => finDe(b) - finDe(a))[0] ?? delHub;
+};
+
+// ¿Puede volver a cobrar la suscripción de Mercado Pago de este plan? Salvo que
+// conste cancelada, sí. Un pago que nunca se autorizó no cuenta.
+const mpPuedeCobrar = (p) => {
+  const m = p?.metadata || {};
+  return !!p?.mp_preapproval_id && m.provider !== "wompi-hub" && m.grant !== "comp"
+    && p.status !== "pending" && m.mp_retiradas?.[p.mp_preapproval_id] !== "cancelada"
+    && m.baja !== "cancelacion" && !(p.status === "cancelled" && !m.baja);
+};
+
+// Qué suscripciones siguen vivas según el servidor. Un campo sin comprobar queda
+// null o ausente y la pantalla decide con la fila.
+const consultarVivas = async () => {
+  try {
+    const headers = await getAuthJsonHeaders();
+    const res = await fetch("/api/subscription-portal", { headers, signal: AbortSignal.timeout(8000) });
+    return await res.json();
+  } catch {
+    return {};
+  }
+};
 
 // Dos cards: (1) estado de suscripción del usuario actual + botón upgrade,
 // y (2) toggle "Activar IA en este proyecto" si el usuario es owner. El
 // toggle llama a la RPC set_project_ia_enabled que valida capacidad del tier.
 // Extraído del monolito (H-002).
 export default function PremiumPanel({ projectId }) {
+  const confirm = useConfirm();
+  const [plan, setPlan] = useState(null); // fila propia de users_premium
+  const [portalMsg, setPortalMsg] = useState("");
+  const [pagoEnCamino, setPagoEnCamino] = useState(false);
   const [capacity, setCapacity] = useState(null);
   const [project, setProject] = useState(null);
   const [authUser, setAuthUser] = useState(null);
@@ -15,6 +125,8 @@ export default function PremiumPanel({ projectId }) {
   const [msg, setMsg] = useState("");
   const [portalBusy, setPortalBusy] = useState(false);
   const [portalErr, setPortalErr] = useState("");
+  const [faltaHub, setFaltaHub] = useState(false);
+  const [vivas, setVivas] = useState({}); // mp_viva / hub_viva del servidor
 
   // Abre el panel central de Soft a Tu Medida (Hub) con un link firmado. La
   // firma la hace el servidor (/api/subscription-portal) con el email del JWT;
@@ -36,15 +148,49 @@ export default function PremiumPanel({ projectId }) {
     }
   };
 
+  // Cancela aquí mismo todas las suscripciones de Mercado Pago. Si alguna no se
+  // puede, el servidor dice cuál falta y la vía que sí funciona. La del Hub, si la
+  // hay, se cancela en su panel.
+  const cancelarMercadoPago = async () => {
+    const seguro = await confirm(
+      "Cancelaremos tu suscripción en Mercado Pago. Conservas tu plan hasta el final del periodo que ya pagaste.",
+      { title: "Cancelar mi plan", confirmText: "Sí, cancelar", cancelText: "Volver", danger: true },
+    );
+    if (!seguro) return;
+    setPortalBusy(true);
+    setPortalErr("");
+    setPortalMsg("");
+    try {
+      const headers = await getAuthJsonHeaders();
+      const res = await fetch("/api/subscription-portal", { method: "POST", headers });
+      const data = await res.json().catch(() => ({}));
+      setFaltaHub(!!data.faltan?.some((f) => f.via === "hub"));
+      if (!res.ok) throw new Error(data.error || "No pudimos cancelar tu plan. Intenta de nuevo.");
+      setPortalMsg(data.cancelado
+        ? "Listo: cancelamos tu suscripción en Mercado Pago. No se te volverá a cobrar."
+        : "Cancelamos tu suscripción en Mercado Pago. Falta la de Soft a Tu Medida, que sigue activa: cancélala desde su panel.");
+    } catch (e) {
+      setPortalErr(e instanceof Error ? e.message : "Error inesperado.");
+    }
+    await load(); // también si falló: alguna pudo quedar cancelada
+    setPortalBusy(false);
+  };
+
   const load = async () => {
     const { data: { user } } = await supabase.auth.getUser();
     setAuthUser(user);
     if (!user || !projectId) { setLoading(false); return; }
 
-    const [{ data: cap }, { data: proj }] = await Promise.all([
+    const [{ data: cap }, { data: proj }, { data: fila }, suscripciones] = await Promise.all([
       supabase.rpc("user_ia_capacity").single(),
       supabase.from("projects").select("id, owner_id, name, ia_enabled").eq("id", projectId).maybeSingle(),
+      supabase.from("users_premium").select("tier, status, current_period_end, last_payment_at, mp_preapproval_id, metadata").eq("user_id", user.id).maybeSingle(),
+      consultarVivas(),
     ]);
+    setVivas(suscripciones || {});
+    setPlan(planDelCliente(fila, cap?.tier !== "free" && cap?.status === "active" ? cap.tier : null) || null);
+    // El primer pago de una autorización se espera 24 horas.
+    setPagoEnCamino(Date.now() - Date.parse(fila?.metadata?.mp_pendiente?.autorizado_en ?? "") < DIA_MS);
     setCapacity(cap || null);
     setProject(proj || null);
     setLoading(false);
@@ -91,6 +237,35 @@ export default function PremiumPanel({ projectId }) {
   const tier = capacity.tier;
   const status = capacity.status;
   const isPaid = tier !== "free" && status === "active";
+  const porMercadoPago = !!plan?.mp_preapproval_id
+    && plan.metadata?.provider !== "wompi-hub" && plan.metadata?.grant !== "comp";
+  const pendientesMp = suscripcionesPendientes(plan);
+  // Una suscripción de Mercado Pago debajo de un plan de otra vía sigue cobrando.
+  const mpDebajo = !!plan?.mp_preapproval_id && !porMercadoPago
+    && plan.metadata?.mp_retiradas?.[plan.mp_preapproval_id] !== "cancelada"
+    && plan.metadata?.mp_debajo?.metadata?.baja !== "cancelacion";
+  // Abrir un pago y no autorizarlo no es una suscripción: ahí no hay qué cancelar.
+  const compraViva = !!plan?.metadata?.mp_pendiente?.autorizado_en
+    || (plan?.status === "pending" && Object.values(plan.metadata?.mp_retiradas || {}).includes("anterior"));
+  // Manda lo que diga el servidor; si no lo pudo comprobar, la fila.
+  const mpViva = vivas.mp_viva ?? (mpPuedeCobrar(plan) || compraViva || mpDebajo || pendientesMp.length > 0);
+  const esDelHub = plan?.metadata?.provider === "wompi-hub";
+  const hubViva = vivas.hub_viva ?? (plan?.metadata?.hub_debajo
+    ? plan.metadata.hub_debajo.baja !== "cancelacion"
+    : esDelHub && !isPaid && plan.metadata.baja !== "cancelacion");
+  // Lo que puede cobrar además del plan que se muestra (o sin ningún plan vigente).
+  const otroMp = mpViva && !pendientesMp.length
+    && !(isPaid && porMercadoPago && plan.metadata?.baja !== "cancelacion");
+  const otroHub = hubViva && !(isPaid && !porMercadoPago);
+  const avisoBaja = avisoDeBaja(plan, otroMp || otroHub || pendientesMp.length > 0);
+  const tienes = isPaid ? "Además tienes" : "Tienes";
+  const estiloBoton = {
+    display: "inline-flex", alignItems: "center", gap: 8,
+    background: isPaid ? "rgba(255,255,255,0.15)" : "#fff", color: isPaid ? "#fff" : "#542c9c",
+    border: isPaid ? "1px solid rgba(255,255,255,0.35)" : "1px solid #542c9c", borderRadius: 8,
+    padding: "8px 14px", fontSize: 13, fontWeight: 600,
+    cursor: portalBusy ? "default" : "pointer", opacity: portalBusy ? 0.7 : 1,
+  };
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
@@ -112,34 +287,62 @@ export default function PremiumPanel({ projectId }) {
           </div>
         </div>
 
-        {!isPaid && (
+        {pagoEnCamino && (
+          <div role="status" style={{ fontSize: 13, marginTop: 12 }}>
+            Mercado Pago está confirmando tu pago. Tu plan se activa solo cuando llegue; no hace falta que compres otra vez.
+          </div>
+        )}
+
+        {!isPaid && !pagoEnCamino && (
           <div style={{ fontSize: 13, color: "#666", marginTop: 12 }}>
             Activa un plan Pro para habilitar la IA en tus tableros. Usa el botón <b>✨ Planes</b> en la barra superior para ver y elegir tu plan.
           </div>
         )}
 
-        {isPaid && (
+        {(isPaid || mpViva || otroHub || portalMsg || portalErr) && (
           <div style={{ marginTop: 12 }}>
-            <div style={{ fontSize: 12, opacity: 0.9, marginBottom: 10 }}>
-              Suscripción activa. Gestiona o cancela tu plan desde el panel de Soft a Tu Medida.
+            {isPaid && (
+              <div style={{ fontSize: 12, opacity: 0.9, marginBottom: 10 }}>
+                {avisoBaja || (porMercadoPago
+                  ? "Suscripción activa. La pagas por Mercado Pago."
+                  : "Suscripción activa. Gestiona o cancela tu plan desde el panel de Soft a Tu Medida.")}
+              </div>
+            )}
+            {pendientesMp.length > 0 && (
+              <div role="status" style={{ fontSize: 12, marginBottom: 10 }}>
+                {pendientesMp.length === 1
+                  ? `Otra suscripción tuya en Mercado Pago (número ${pendientesMp[0]}) no está cancelada y puede volver a cobrarte.`
+                  : `Otras suscripciones tuyas en Mercado Pago (números ${pendientesMp.join(", ")}) no están canceladas y pueden volver a cobrarte.`}
+              </div>
+            )}
+            {otroMp && !pagoEnCamino && (
+              <div style={{ fontSize: 12, marginBottom: 10 }}>
+                {tienes} una suscripción en Mercado Pago que puede seguir cobrándote.
+              </div>
+            )}
+            {otroHub && (
+              <div style={{ fontSize: 12, marginBottom: 10 }}>
+                {plan?.metadata?.hub_debajo?.baja === "pausa"
+                  ? `${tienes} una suscripción en pausa en Soft a Tu Medida: si la reactivas, volverá a cobrarte.`
+                  : `${tienes} una suscripción de Soft a Tu Medida que puede seguir cobrándote: cancélala desde su panel.`}
+              </div>
+            )}
+            {portalMsg && <div role="status" style={{ fontSize: 12, marginBottom: 8 }}>{portalMsg}</div>}
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+              {mpViva && (
+                <button type="button" onClick={cancelarMercadoPago} disabled={portalBusy} style={estiloBoton}>
+                  {portalBusy ? "Cancelando…" : isPaid && !porMercadoPago ? "Cancelar la de Mercado Pago" : "Cancelar mi plan"}
+                </button>
+              )}
+              {((isPaid && !porMercadoPago) || faltaHub || otroHub) && (
+                <button type="button" onClick={abrirPortal} disabled={portalBusy} style={estiloBoton}>
+                  {portalBusy ? "Abriendo…" : "Gestionar o cancelar mi plan"}
+                  {!portalBusy && <span aria-hidden="true">↗</span>}
+                </button>
+              )}
             </div>
-            <button
-              type="button"
-              onClick={abrirPortal}
-              disabled={portalBusy}
-              style={{
-                display: "inline-flex", alignItems: "center", gap: 8,
-                background: "rgba(255,255,255,0.15)", color: "#fff",
-                border: "1px solid rgba(255,255,255,0.35)", borderRadius: 8,
-                padding: "8px 14px", fontSize: 13, fontWeight: 600,
-                cursor: portalBusy ? "default" : "pointer", opacity: portalBusy ? 0.7 : 1,
-              }}
-            >
-              {portalBusy ? "Abriendo…" : "Gestionar o cancelar mi plan"}
-              {!portalBusy && <span aria-hidden="true">↗</span>}
-            </button>
             {portalErr && (
-              <div role="alert" style={{ fontSize: 12, color: "#ffd7d7", marginTop: 8 }}>{portalErr}</div>
+              <div role="alert" style={{ fontSize: 12, color: isPaid ? "#ffd7d7" : "#c0392b", marginTop: 8 }}>{portalErr}</div>
             )}
           </div>
         )}

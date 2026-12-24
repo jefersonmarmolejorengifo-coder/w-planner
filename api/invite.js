@@ -1,6 +1,7 @@
 import {
   applyCors,
   assertProjectAccess,
+  createAdminClient,
   createSupabase,
   enforceRateLimit,
   fetchWithTimeout,
@@ -56,7 +57,7 @@ export default async function handler(req, res) {
     const { project } = await assertProjectAccess(supabase, user, projectId, { ownerOnly: true });
 
     // Rate limit: 30 invitaciones/hora por usuario (H-010).
-    await enforceRateLimit(supabase, { key: `invite:${user.id}`, max: 30, windowSeconds: 3600 });
+    await enforceRateLimit(createAdminClient(), { key: `invite:${user.id}`, max: 30, windowSeconds: 3600, estricto: true });
 
     const inviteUrl = `${getAppBaseUrl()}/app?join=${encodeURIComponent(project.invite_code)}`;
     const projectNameText = project.name || "Productivity-Plus";
@@ -83,7 +84,8 @@ export default async function handler(req, res) {
 
     if (!resendRes.ok) {
       const err = await resendRes.json().catch(() => ({}));
-      return res.status(500).json({ error: err.message || 'Error enviando invitación' });
+      console.error('[invite] Resend:', resendRes.status, err.message);
+      return res.status(500).json({ error: 'No se pudo enviar la invitación. Intenta de nuevo en unos minutos.' });
     }
 
     return res.status(200).json({ ok: true });

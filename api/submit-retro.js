@@ -18,7 +18,9 @@
 
 import {
   applyCors,
+  createAdminClient,
   createSupabase,
+  enforceRateLimit,
   getAuthenticatedUser,
   getBearerToken,
   handleApiError,
@@ -48,6 +50,7 @@ export default async function handler(req, res) {
 
     const token = getBearerToken(req);
     const user = await getAuthenticatedUser(token);
+    await enforceRateLimit(createAdminClient(), { key: `submit-retro:${user.id}`, max: 30, windowSeconds: 3600 });
     const supabase = createSupabase(token);
 
     // El nombre se resuelve aquí (igual que antes) y se pasa a la función.

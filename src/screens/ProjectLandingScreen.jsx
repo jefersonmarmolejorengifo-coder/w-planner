@@ -282,32 +282,25 @@ export default function ProjectLandingScreen({ onProjectLoaded, authUser = null,
     setTplCreating(true); setErr("");
     const session = await getSessionUserOrFail();
     if (session.error) { setErr(session.error); setTplCreating(false); return; }
-    const ownerId = session.user.id;
     const tpl = selectedTemplate;
     const config = {
       pin: tplPin,
       dimensions: tpl.config?.dimensions || DEFAULT_DIMENSIONS,
     };
-    const { data: proj, error } = await supabase.from('projects').insert({ name: tpl.name, description: tpl.description, config, owner_id: ownerId }).select().single();
+    // Igual que el alta normal: la función toma el dueño del token y lo registra
+    // como miembro en la misma transacción.
+    const { data: proj, error } = await supabase.rpc('create_project_secure', {
+      p_name: tpl.name,
+      p_description: tpl.description,
+      p_config: config,
+    });
     if (error || !proj) {
-      console.error('[createFromTemplate] insert error:', error);
+      console.error('[createFromTemplate] create_project_secure:', error);
       const msg = error?.message || 'desconocido';
       const isRls = error?.code === '42501' || /row-level security/i.test(msg);
       setErr(isRls
         ? 'Tu sesión no coincide con el dueño esperado. Cierra sesión y vuelve a entrar.'
         : 'Error creando proyecto: ' + msg);
-      setTplCreating(false);
-      return;
-    }
-    // Si esta fila no se graba, el dueño no consta como miembro y la RLS le
-    // cierra su propio tablero recién creado. No puede fallar en silencio.
-    const { error: memberErr } = await supabase.from('project_members').upsert(
-      { project_id: proj.id, email: session.user.email, name: session.user.user_metadata?.full_name || session.user.email, user_id: ownerId },
-      { onConflict: 'project_id,email' }
-    );
-    if (memberErr) {
-      console.error('[createFromTemplate] no se pudo registrar al dueño como miembro', memberErr);
-      setErr('El tablero se creó, pero no pudimos registrarte como miembro: ' + memberErr.message);
       setTplCreating(false);
       return;
     }

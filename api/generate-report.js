@@ -2,15 +2,20 @@ import {
   assertProjectAccess,
   assertProjectCanUseIa,
   corsHeaders,
+  createAdminClient,
   createSupabase,
   enforceRateLimit,
   fetchWithTimeout,
+  flujoIa,
   getAuthenticatedUser,
   getBearerToken,
   getOrigin,
   jsonResponse,
+  registrarUsoIa,
+  secretoValido,
+  senalModelo,
 } from "./_auth.js";
-import { AI_MODELS, computeCostUsd, embedUsageComment } from "../src/aiModels.js";
+import { AI_MODELS, embedUsageComment } from "../src/aiModels.js";
 
 export const config = { runtime: 'edge' };
 
@@ -319,22 +324,26 @@ export default async function handler(req) {
     return jsonError("weekStart no puede ser posterior a weekEnd", 400, headers);
   }
 
-  const internalSecret = req.headers.get("x-cron-secret");
-  const isInternal = process.env.CRON_SECRET && internalSecret === process.env.CRON_SECRET;
+  const isInternal = secretoValido(req.headers.get("x-cron-secret"), process.env.CRON_SECRET);
   const token = getBearerToken(req);
 
+  // service_role: el límite de uso y el registro de IA no se tocan con el token del usuario.
+  const admin = createAdminClient();
   let supabase;
+  let user = null; // nulo: lo pide el cron
   try {
     if (isInternal) {
       supabase = createSupabase(null, { admin: true });
+      await assertProjectCanUseIa(supabase, projectId);
     } else {
-      const user = await getAuthenticatedUser(token);
+      user = await getAuthenticatedUser(token);
       supabase = createSupabase(token);
       await assertProjectAccess(supabase, user, projectId, { ownerOnly: true });
       await assertProjectCanUseIa(supabase, projectId);
-      // Rate limit (H-010): por usuario y cap diario por proyecto en generación IA.
-      await enforceRateLimit(supabase, { key: `gen-report:${user.id}`, max: 20, windowSeconds: 3600 });
-      await enforceRateLimit(supabase, { key: `gen-report:proj:${projectId}`, max: 50, windowSeconds: 86400 });
+      // Rate limit (H-010): por hora y por día. Solo entra el dueño, así que el tope
+      // diario es suyo: recrear el tablero no lo reinicia.
+      await enforceRateLimit(admin, { key: `gen-report:${user.id}`, max: 20, windowSeconds: 3600, estricto: true });
+      await enforceRateLimit(admin, { key: `gen-report:dia:${user.id}`, max: 50, windowSeconds: 86400, estricto: true });
     }
   } catch (err) {
     return jsonError((err.status || 500) < 500 ? err.message : "Error interno del servidor", err.status || 500, headers);
@@ -364,7 +373,8 @@ export default async function handler(req) {
   ]);
 
   if (tasksError) {
-    return jsonError(`Error leyendo tareas: ${tasksError.message}`, 500, headers);
+    console.error("[generate-report] Error leyendo tareas:", tasksError.message);
+    return jsonError("No se pudo cargar la información del proyecto. Intenta de nuevo.", 500, headers);
   }
 
   let customFieldDefs = [];
@@ -392,163 +402,88 @@ export default async function handler(req) {
   const tasks = (tasksRaw || []).map(normalizeTask);
   const userPrompt = buildPrompt({ weekStart, weekEnd, tasks, participants, indicators, customFieldDefs, commentsByTask });
   if (!process.env.ANTHROPIC_API_KEY) {
-    return jsonError("ANTHROPIC_API_KEY no esta configurada", 500, headers);
+    console.error("[ia] ANTHROPIC_API_KEY no está configurada");
+    return jsonError("Error interno del servidor", 500, headers);
   }
 
   // Sonnet 5.6 + prompt caching: las instrucciones estáticas (SYSTEM_INSTRUCTIONS)
   // se cobran a 1.25x la primera vez y luego 0.1x en cada llamada dentro de 5
   // minutos. Para 4 reportes semanales suele haber 1 cache write + cache hits
   // en el resto del cluster.
-  const anthropicRes = await fetchWithTimeout("https://api.anthropic.com/v1/messages", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-api-key": process.env.ANTHROPIC_API_KEY,
-      "anthropic-version": "2023-06-01",
-    },
-    body: JSON.stringify({
-      // Weekly report usa Sonnet 5.6: el reporte es estructurado (métricas +
-      // resumen por persona + recomendaciones), un caso donde Sonnet rinde
-      // casi igual que Opus a menor costo. El evolutivo bimensual sí se
-      // queda en Opus porque ahí sí pesa la profundidad de análisis.
-      model: AI_MODELS.weeklyReport.id,
-      max_tokens: 20000,
-      thinking: { type: "adaptive" },
-      output_config: { effort: "low" },
-      stream: true,
-      system: [
-        {
-          type: "text",
-          text: SYSTEM_INSTRUCTIONS,
-          cache_control: { type: "ephemeral" },
-        },
-      ],
-      messages: [{ role: "user", content: userPrompt }],
-    }),
-  // 240 s, no 55: el AbortSignal aborta tambien la LECTURA del stream, asi que
-  // el tope anterior mataba a mitad de generacion justo los informes largos
-  // (este archivo estima 60-120 s). Al cortarse, los tokens ya se pagaron,
-  // el correo no sale y no queda ninguna fila que lo delate. Edge no tiene
-  // maxDuration, asi que el limite real lo pone la plataforma, no nosotros.
-  }, 240000); // streaming LLM: por encima del peor caso medido
+  const uso = { project_id: Number(projectId), user_id: user?.id ?? null, clase: "informe:weekly_po", periodo_inicio: weekStart, periodo_fin: weekEnd };
+  const fallo = (detalle, tokens = { modelo: AI_MODELS.weeklyReport.id }) =>
+    registrarUsoIa(admin, { ...uso, ...tokens, estado: "fallido", detalle });
+  const senal = senalModelo(req, 240000); // por encima del peor caso medido
+  let anthropicRes;
+  try {
+    anthropicRes = await fetchWithTimeout("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": process.env.ANTHROPIC_API_KEY,
+        "anthropic-version": "2023-06-01",
+      },
+      body: JSON.stringify({
+        // Weekly report usa Sonnet 5.6: el reporte es estructurado (métricas +
+        // resumen por persona + recomendaciones), un caso donde Sonnet rinde
+        // casi igual que Opus a menor costo. El evolutivo bimensual sí se
+        // queda en Opus porque ahí sí pesa la profundidad de análisis.
+        model: AI_MODELS.weeklyReport.id,
+        max_tokens: 20000,
+        thinking: { type: "adaptive" },
+        output_config: { effort: "low" },
+        stream: true,
+        system: [
+          {
+            type: "text",
+            text: SYSTEM_INSTRUCTIONS,
+            cache_control: { type: "ephemeral" },
+          },
+        ],
+        messages: [{ role: "user", content: userPrompt }],
+      }),
+      // 240 s, no 55: el AbortSignal aborta tambien la LECTURA del stream, asi que
+      // el tope anterior mataba a mitad de generacion justo los informes largos
+      // (este archivo estima 60-120 s). Al cortarse, los tokens ya se pagaron,
+      // el correo no sale y no queda ninguna fila que lo delate. Edge no tiene
+      // maxDuration, asi que el limite real lo pone la plataforma, no nosotros.
+      signal: senal,
+    });
+  } catch (err) {
+    console.error("[generate-report] no se pudo contactar al modelo:", err?.message);
+    await fallo("sin respuesta del modelo");
+    return jsonError("No se pudo generar el reporte semanal. Intenta de nuevo en unos minutos.", 502, headers);
+  }
 
   if (!anthropicRes.ok) {
     try {
       const e = await anthropicRes.json();
       console.error("[generate-report] Anthropic error:", anthropicRes.status, JSON.stringify(e));
     } catch { /* ignore */ }
+    await fallo(`el modelo respondió ${anthropicRes.status}`);
     return jsonError("No se pudo generar el reporte semanal. Intenta de nuevo en unos minutos.", 502, headers);
   }
 
-  // Transform Anthropic SSE stream → plain HTML text stream
-  const reader = anthropicRes.body.getReader();
-  const decoder = new TextDecoder();
-  const encoder = new TextEncoder();
-
-  const htmlStream = new ReadableStream({
-    async start(controller) {
-      let buffer = "";
-      let upstreamError = null;
-      let providerError = false;
-      let stopReason = null;
-      let hasText = false;
-      let pendingText = "";
-      // Métricas de uso (H-cost): input_tokens llega en message_start, los de
-      // cache (prompt caching del SYSTEM_INSTRUCTIONS) también; output_tokens
-      // solo se conoce cerca del final, en message_delta.
-      let inputTokens = null;
-      let outputTokens = null;
-      let cacheWriteTokens = 0;
-      let cacheReadTokens = 0;
-      const processLine = (line) => {
-        if (upstreamError || !line.startsWith("data: ")) return;
-        const data = line.slice(6).trim();
-        if (data === "[DONE]") return;
-        try {
-          const evt = JSON.parse(data);
-          if (evt.type === "content_block_delta" && evt.delta?.type === "text_delta") {
-            const piece = evt.delta.text;
-            if (!hasText) {
-              pendingText += piece;
-              if (!piece.trim()) return;
-              hasText = true;
-              controller.enqueue(encoder.encode(pendingText));
-              pendingText = "";
-              return;
-            }
-            controller.enqueue(encoder.encode(piece));
-          } else if (evt.type === "message_start" && evt.message?.usage) {
-            inputTokens = evt.message.usage.input_tokens;
-            cacheWriteTokens = evt.message.usage.cache_creation_input_tokens || 0;
-            cacheReadTokens = evt.message.usage.cache_read_input_tokens || 0;
-          } else if (evt.type === "message_delta") {
-            if (evt.delta?.stop_reason) stopReason = evt.delta.stop_reason;
-            if (evt.usage?.output_tokens) outputTokens = evt.usage.output_tokens;
-          } else if (evt.type === "error") {
-            upstreamError = new Error(evt.error?.message || "Error del flujo de IA");
-            providerError = true;
-          }
-        } catch {
-          // Ignore malformed SSE keepalive lines.
-        }
-      };
-      const processBuffer = (flush = false) => {
-        const lines = buffer.split("\n");
-        buffer = flush ? "" : (lines.pop() || "");
-        for (const line of lines) processLine(line);
-      };
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) {
-            buffer += decoder.decode();
-            processBuffer(true);
-            break;
-          }
-          buffer += decoder.decode(value, { stream: true });
-          processBuffer();
-          if (upstreamError) break;
-        }
-      } catch (err) {
-        upstreamError = err;
-      }
-      if (stopReason === "refusal") {
-        upstreamError = new Error("La IA no pudo generar el informe.");
-      }
-      if (upstreamError) {
-        if (providerError) await reader.cancel().catch(() => {});
-        controller.error(upstreamError);
-        return;
-      }
-      if (!hasText) {
-        controller.error(new Error("La IA no pudo generar el informe."));
-        return;
-      }
-      if (stopReason === "max_tokens") {
-        // El modelo se quedó sin tokens y el HTML llegará truncado. Avisamos al
-        // cliente con un marker HTML que el frontend puede detectar.
-        controller.enqueue(encoder.encode(
+  const htmlStream = flujoIa(anthropicRes, {
+    modelo: AI_MODELS.weeklyReport.id,
+    senal,
+    sinTexto: "La IA no pudo generar el informe.",
+    async alTerminar(r, enviar) {
+      const truncado = r.stopReason === "max_tokens";
+      // El modelo se quedó sin tokens: se avisa con un marcador que el frontend detecta.
+      if (truncado) {
+        enviar(
           "\n<!-- WPLANNER_TRUNCATED: el reporte alcanzó el límite de max_tokens. " +
-          "Sube max_tokens en api/generate-report.js o reduce el alcance del proyecto. -->\n"
-        ));
+            "Sube max_tokens en api/generate-report.js o reduce el alcance del proyecto. -->\n"
+        );
       }
-      // Best-effort: el costo es informativo (dashboards de gasto), nunca debe
-      // tumbar la generación del reporte si el cálculo o el enqueue fallaran.
-      try {
-        const costUsd = computeCostUsd(AI_MODELS.weeklyReport.id, {
-          inputTokens, outputTokens, cacheWriteTokens, cacheReadTokens,
-        });
-        controller.enqueue(encoder.encode(embedUsageComment({
-          model: AI_MODELS.weeklyReport.id,
-          tokensInput: inputTokens,
-          tokensOutput: outputTokens,
-          costUsd,
-        })));
-      } catch (e) {
-        console.warn("[generate-report] No pude adjuntar métricas de uso:", e?.message);
-      }
-      controller.close();
+      // Copia del servidor: es la que envía send-report. El cron archiva la suya.
+      if (user) await registrarUsoIa(admin, { ...uso, ...r.uso, html: r.texto, detalle: truncado ? "truncado" : null });
+      enviar(embedUsageComment({
+        model: r.uso.modelo, tokensInput: r.uso.tokens_input, tokensOutput: r.uso.tokens_output, costUsd: r.uso.cost_usd,
+      }));
     },
+    alFallar: (r, error) => fallo(error.message, r.uso),
   });
 
   return new Response(htmlStream, {

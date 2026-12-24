@@ -238,16 +238,15 @@ function getProcessorLabel(rawVia) {
 }
 
 function BillingReturnOverlay() {
-  const [state, setState] = useState("hidden"); // hidden | checking | success | pending
+  const [state, setState] = useState(() =>
+    new URLSearchParams(window.location.search).get("billing") === "return" ? "checking" : "hidden"); // hidden | checking | success | pending
   const [planName, setPlanName] = useState("");
-  const [processorLabel, setProcessorLabel] = useState("Mercado Pago");
+  // ui-ux #2: leemos `via` y lo validamos contra VIA_ALLOWLIST antes de usarlo.
+  const [processorLabel] = useState(() => getProcessorLabel(new URLSearchParams(window.location.search).get("via")));
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     if (params.get("billing") !== "return") return;
-    // ui-ux #2: leemos `via` y lo validamos contra VIA_ALLOWLIST antes de usarlo.
-    setProcessorLabel(getProcessorLabel(params.get("via")));
-    setState("checking");
 
     let cancelled = false;
     let tries = 0;
@@ -265,7 +264,7 @@ function BillingReturnOverlay() {
           setState("success");
           return;
         }
-      } catch (_) { /* sesión aún no lista o RPC transitoria: reintenta */ }
+      } catch { /* sesión aún no lista o RPC transitoria: reintenta */ }
       if (tries >= MAX_TRIES) { setState("pending"); return; }
       setTimeout(poll, INTERVAL);
     };
@@ -423,8 +422,10 @@ export default function App() {
   // Carga el rol del usuario para el proyecto activo (Fase B onboarding).
   // Se dispara cuando cambia projectId o authUser. El owner ignora myRole y
   // ve todo igual; pero igual lo cargamos para usarlo desde el Onboarding.
+  if ((!projectId || !authUser?.id) && myRole !== null) setMyRole(null);
+
   useEffect(() => {
-    if (!projectId || !authUser?.id) { setMyRole(null); return; }
+    if (!projectId || !authUser?.id) return;
     let cancelled = false;
     (async () => {
       const { data } = await supabase.rpc("my_role_in_project", { p_project_id: projectId });
@@ -591,10 +592,7 @@ export default function App() {
   const TABS = TABS_ALL.filter(t => isOwnerOfProject || t.allowedRoles.includes(effectiveRole));
 
   // Si la tab activa dejó de ser visible (cambió el rol o el owner), salta a la primera disponible.
-  useEffect(() => {
-    if (!TABS.length) return;
-    if (!TABS.find(t => t.id === activeTab)) setActiveTab(TABS[0].id);
-  }, [TABS.length, activeTab]);
+  if (TABS.length && !TABS.find(t => t.id === activeTab)) setActiveTab(TABS[0].id);
 
   // ── Tabs responsivos: si la fila no cabe, colapsa a menú hamburguesa ──
   // No usamos un breakpoint fijo de media query porque el nº de tabs varía por

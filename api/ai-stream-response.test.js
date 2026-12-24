@@ -167,7 +167,8 @@ describe.each(REPORTS)('%s: flujo de la IA', (_, handler, body) => {
   });
 
   it('última línea sin salto con el único texto: se entrega', async () => {
-    const out = await (await run([start, noNewline(text('único'))])).text();
+    // Contrato B, punto 9: sin stop_reason es error; por eso llega antes del texto.
+    const out = await (await run([start, stop('end_turn'), noNewline(text('único'))])).text();
     expect(out.startsWith('único')).toBe(true);
   });
 });
@@ -188,7 +189,8 @@ describe('chat-stream: flujo de la IA y cupo', () => {
   });
 
   it.each([
-    ['solo razonamiento', [start, thinking, stop('max_tokens')]],
+    // Con max_tokens el cupo ya no vuelve (contrato B, punto 9): se prueba en seg-b.ia.test.js.
+    ['solo razonamiento', [start, thinking, stop('end_turn')]],
     ['texto solo de espacios', [start, text('   '), text('\n'), stop('end_turn')]],
     ['flujo vacío', []],
   ])('%s: rechaza, devuelve el cupo una vez y no guarda respuesta', async (_n, parts) => {
@@ -280,7 +282,7 @@ describe('chat-stream: flujo de la IA y cupo', () => {
   });
 
   it('última línea sin salto: entrega el texto pendiente', async () => {
-    const res = await run([start, noNewline(text('único'))]);
+    const res = await run([start, stop('end_turn'), noNewline(text('único'))]);
     expect(await res.text()).toBe('único');
     expect(releases()).toBe(0);
   });

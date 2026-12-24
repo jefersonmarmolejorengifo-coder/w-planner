@@ -14,17 +14,23 @@ import {
   createSupabase,
   enforceRateLimit,
   fetchWithTimeout,
+  flujoIa,
   getAuthenticatedUser,
   getBearerToken,
   getOrigin,
   jsonResponse,
+  registrarUsoIa,
   requirePositiveInt,
   requireString,
+  senalModelo,
   MAX_USER_MESSAGE_CHARS,
 } from "./_auth.js";
-import { AI_MODELS, computeCostUsd } from "../src/aiModels.js";
+import { AI_MODELS } from "../src/aiModels.js";
 
 export const config = { runtime: "edge" };
+
+// Cierra todo turno que el modelo rechazó. También los identifica en el historial.
+const AVISO_RECHAZO = "No puedo responder esa solicitud. Intenta reformularla.";
 
 function jsonError(msg, status, headers) {
   return jsonResponse({ error: msg }, status, headers);
@@ -67,7 +73,7 @@ async function loadContext(supabase, projectId) {
   ] = await Promise.all([
     supabase.from("tasks").select("id, title, status, responsible, indicator, type, comments, end_date, closed_at, aporte_snapshot, difficulty").eq("project_id", projectId),
     supabase.from("user_evolutions").select("plain_text, period_start, period_end").eq("project_id", projectId).order("period_end", { ascending: false }).limit(1).maybeSingle(),
-    supabase.from("report_history").select("plain_text, period_end, report_type").eq("project_id", projectId).eq("report_type", "monthly_team").order("period_end", { ascending: false }).limit(2),
+    supabase.from("report_history").select("plain_text, period_end, report_type").eq("project_id", projectId).eq("report_type", "monthly_team").neq("status", "failed").order("period_end", { ascending: false }).limit(2),
     supabase.from("task_comments").select("task_id, author_name, text, created_at").eq("project_id", projectId).is("deleted_at", null).order("created_at", { ascending: false }).limit(40),
     supabase.from("projects").select("name, description").eq("id", projectId).single(),
   ]);
@@ -125,6 +131,7 @@ export default async function handler(req) {
   }
 
   const token = getBearerToken(req);
+  const admin = createAdminClient();
   let user, supabase;
   try {
     user = await getAuthenticatedUser(token);
@@ -133,13 +140,21 @@ export default async function handler(req) {
 
     // Rate limit de ráfaga: 30 mensajes/min por usuario (complementa la cuota
     // mensual; frena scripts que disparen el chat en bucle). H-010.
-    await enforceRateLimit(supabase, { key: `chat:${user.id}`, max: 30, windowSeconds: 60 });
+    await enforceRateLimit(admin, {
+      key: `chat:${user.id}`, max: 30, windowSeconds: 60,
+      estricto: !!admin || process.env.ALLOW_CHAT_WITHOUT_ADMIN !== "true", // sin admin solo en desarrollo
+    });
 
     const { data: canChat } = await supabase.rpc("project_can_use_chat", { p_project_id: Number(projectId) });
     if (canChat !== true) {
       return jsonError("Tu plan no incluye chat. Requiere Pro Power.", 402, headers);
     }
-
+    // Por hora cuenta toda petición que va al modelo, aunque se corte antes de la
+    // primera respuesta y por eso no gaste la cuota del mes.
+    await enforceRateLimit(admin, {
+      key: `chat-hora:${user.id}`, max: 60, windowSeconds: 3600,
+      estricto: !!admin || process.env.ALLOW_CHAT_WITHOUT_ADMIN !== "true",
+    });
   } catch (err) {
     // No filtrar el mensaje crudo en errores internos (puede traer detalles de BD/red).
     return jsonError((err.status || 500) < 500 ? err.message : "Error interno del servidor", err.status || 500, headers);
@@ -152,7 +167,6 @@ export default async function handler(req) {
   // El fallback de check no-atómico NO se permite en prod: podría cobrar tokens
   // sin control de cuota ni persistencia. Solo se permite con flag explícito
   // de dev (mismo patrón que ALLOW_MP_WEBHOOK_WITHOUT_SECRET en mp-webhook.js).
-  const admin = createAdminClient();
   if (!admin) {
     if (process.env.ALLOW_CHAT_WITHOUT_ADMIN === "true") {
       // Modo dev: loguear advertencia prominente y continuar degradado.
@@ -301,7 +315,8 @@ export default async function handler(req) {
 
   if (!process.env.ANTHROPIC_API_KEY) {
     await releaseQuota();
-    return jsonError("ANTHROPIC_API_KEY no esta configurada", 500, headers);
+    console.error("[ia] ANTHROPIC_API_KEY no está configurada");
+    return jsonError("Error interno del servidor", 500, headers);
   }
 
   // Mensajes = historial + turno actual. El contexto va al system con
@@ -310,6 +325,12 @@ export default async function handler(req) {
   // chat ~80% en sesiones de varios turnos.
   const messages = [];
   for (const m of (history || [])) {
+    // Un turno rechazado no se reenvía: ni la pregunta ni la respuesta. Repetirlo
+    // hace que el modelo siga rechazando lo que venga después.
+    if (m.role === "assistant" && String(m.content).endsWith(AVISO_RECHAZO)) {
+      if (messages.at(-1)?.role === "user") messages.pop();
+      continue;
+    }
     messages.push({ role: m.role === "assistant" ? "assistant" : "user", content: m.content });
   }
   messages.push({ role: "user", content: userMessageClean });
@@ -321,7 +342,9 @@ export default async function handler(req) {
       : "Continúa la conversación con base en el contexto cargado."
   }`;
 
+  const senal = senalModelo(req, 240000); // por encima del peor caso medido
   const anthropicReq = {
+    signal: senal,
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -342,11 +365,18 @@ export default async function handler(req) {
     }),
   };
 
+  // Turno sin nada que entregar: sin fila en el chat, pero con su costo anotado.
+  const anotarFallo = (detalle, uso) => registrarUsoIa(admin, {
+    ...uso, project_id: Number(projectId), user_id: user.id, clase: "chat", estado: "fallido", detalle,
+  });
+
   let anthropicRes;
   try {
-    anthropicRes = await fetchWithTimeout("https://api.anthropic.com/v1/messages", anthropicReq, 240000); // streaming LLM: por encima del peor caso medido
+    anthropicRes = await fetchWithTimeout("https://api.anthropic.com/v1/messages", anthropicReq);
   } catch {
-    await releaseQuota(); // no se generó nada: devolver la reserva
+    // No se entregó nada: vuelve el cupo del mes. El límite por hora no se devuelve.
+    await releaseQuota();
+    await anotarFallo(req.signal?.aborted ? "cancelado antes de la primera respuesta" : "sin respuesta del modelo", { modelo: AI_MODELS.chat.id });
     return jsonError("No se pudo contactar al generador de IA.", 502, headers);
   }
 
@@ -362,119 +392,43 @@ export default async function handler(req) {
     return jsonError("No se pudo generar la respuesta. Intenta de nuevo en unos segundos.", 502, headers);
   }
 
-  const reader = anthropicRes.body.getReader();
-  const decoder = new TextDecoder();
-  const encoder = new TextEncoder();
+  const saveAssistant = async (content, uso) => {
+    if (!admin) return;
+    try {
+      // Aqui ademas del historial se pierde la contabilidad de coste de la
+      // IA si falla, asi que es console.error y no un warn discreto.
+      const { error: respErr } = await admin.from("chat_messages").insert({
+        session_id: session.id,
+        role: "assistant",
+        content,
+        tokens_input: uso.tokens_input,
+        tokens_output: uso.tokens_output ?? 0,
+        cost_usd: uso.cost_usd,
+      });
+      if (respErr) console.error("[chat-stream] no se pudo guardar la respuesta ni su coste:", respErr);
+    } catch (e) { console.error("[chat-stream] excepcion guardando la respuesta:", e?.message); }
+  };
 
-  let fullAssistant = "";
-  let inputTokens = null;
-  let outputTokens = 0;
-  let stopReason = null;
-  let cacheCreateTokens = 0;  // tokens escritos a cache (1.25x base input)
-  let cacheReadTokens = 0;    // tokens leídos de cache (0.10x base input)
-
-  const stream = new ReadableStream({
-    async start(controller) {
-      let buffer = "";
-      let upstreamError = null;
-      let providerError = false;
-      let hasText = false;
-      let pendingText = "";
-      const saveAssistant = async () => {
-        if (!admin || fullAssistant.length === 0) return;
-        try {
-          // Aqui ademas del historial se pierde la contabilidad de coste de la
-          // IA si falla, asi que es console.error y no un warn discreto.
-          const cost = computeCostUsd(AI_MODELS.chat.id, {
-            inputTokens, outputTokens,
-            cacheWriteTokens: cacheCreateTokens, cacheReadTokens,
-          });
-          const { error: respErr } = await admin.from("chat_messages").insert({
-            session_id: session.id,
-            role: "assistant",
-            content: fullAssistant,
-            tokens_input: inputTokens, tokens_output: outputTokens,
-            cost_usd: cost,
-          });
-          if (respErr) console.error("[chat-stream] no se pudo guardar la respuesta ni su coste:", respErr);
-        } catch (e) { console.error("[chat-stream] excepcion guardando la respuesta:", e?.message); }
-      };
-      const processLine = (line) => {
-        if (upstreamError || !line.startsWith("data: ")) return;
-        const data = line.slice(6).trim();
-        if (data === "[DONE]") return;
-        try {
-          const evt = JSON.parse(data);
-          if (evt.type === "content_block_delta" && evt.delta?.type === "text_delta") {
-            const piece = evt.delta.text;
-            fullAssistant += piece;
-            if (!hasText) {
-              pendingText += piece;
-              if (!piece.trim()) return;
-              hasText = true;
-              controller.enqueue(encoder.encode(pendingText));
-              pendingText = "";
-              return;
-            }
-            controller.enqueue(encoder.encode(piece));
-          } else if (evt.type === "message_start" && evt.message?.usage) {
-            inputTokens = evt.message.usage.input_tokens;
-            cacheCreateTokens = evt.message.usage.cache_creation_input_tokens || 0;
-            cacheReadTokens = evt.message.usage.cache_read_input_tokens || 0;
-          } else if (evt.type === "message_delta") {
-            if (evt.delta?.stop_reason) stopReason = evt.delta.stop_reason;
-            if (evt.usage?.output_tokens) outputTokens = evt.usage.output_tokens;
-          } else if (evt.type === "error") {
-            upstreamError = new Error(evt.error?.message || "Error del flujo de IA");
-            providerError = true;
-          }
-        } catch { /* keepalive */ }
-      };
-      const processBuffer = (flush = false) => {
-        const lines = buffer.split("\n");
-        buffer = flush ? "" : (lines.pop() || "");
-        for (const line of lines) processLine(line);
-      };
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) {
-            buffer += decoder.decode();
-            processBuffer(true);
-            break;
-          }
-          buffer += decoder.decode(value, { stream: true });
-          processBuffer();
-          if (upstreamError) break;
-        }
-      } catch (err) {
-        upstreamError = err;
+  const stream = flujoIa(anthropicRes, {
+    modelo: AI_MODELS.chat.id,
+    senal,
+    sinTexto: "La IA no generó respuesta.",
+    aceptaRechazo: true,
+    async alTerminar(r, enviar) {
+      let contenido = r.texto;
+      if (r.stopReason === "refusal") {
+        const aviso = r.hayTexto ? `\n\n${AVISO_RECHAZO}` : AVISO_RECHAZO;
+        contenido = r.hayTexto ? r.texto + aviso : aviso;
+        enviar(aviso);
       }
-      if (upstreamError) {
-        if (providerError) await reader.cancel().catch(() => {});
-        if (hasText) await saveAssistant();
-        else await releaseQuota();
-        controller.error(upstreamError);
-        return;
-      }
-
-      if (stopReason !== "refusal" && !hasText) {
-        await releaseQuota();
-        controller.error(new Error("La IA no generó respuesta."));
-        return;
-      }
-
-      if (stopReason === "refusal" && !hasText) {
-        const refusalMessage = "No puedo responder esa solicitud. Intenta reformularla.";
-        fullAssistant = refusalMessage;
-        controller.enqueue(encoder.encode(refusalMessage));
-      }
-
-      // Persiste el mensaje del assistant con costo desglosado. Precio en
-      // AI_PRICING (src/aiModels.js): única fuente de verdad, evita que este
-      // endpoint quede con un precio de Sonnet desincronizado del resto.
-      await saveAssistant();
-      controller.close();
+      await saveAssistant(contenido, r.uso);
+    },
+    async alFallar(r, error) {
+      if (r.hayTexto && !r.cancelado) return saveAssistant(r.texto, r.uso);
+      // El cupo no vuelve si el modelo gastó todo pensando, ni si quien preguntó
+      // cortó la petición: en los dos casos los tokens ya se pagaron.
+      if (r.stopReason !== "max_tokens" && !r.cancelado) await releaseQuota();
+      await anotarFallo(error.message, r.uso);
     },
   });
 

@@ -11,7 +11,7 @@ import {
   handleApiError,
   isDateOnly,
 } from "./_auth.js";
-import { getResendConfig, normalizeRecipients, sanitizeReportHtml } from "./_email.js";
+import { getResendConfig, normalizeRecipients, sanitizeReportHtml, conPieIA } from "./_email.js";
 
 const REPORT_TYPE_LABELS = {
   scrum: "Reporte Scrum",
@@ -108,7 +108,7 @@ export default async function handler(req, res) {
       return res.status(503).json({ error: "No pudimos preparar el informe. Intenta de nuevo en unos minutos." });
     }
 
-    const safeHtml = sanitizeReportHtml(generado?.html?.trim() || html);
+    const safeHtml = conPieIA(sanitizeReportHtml(generado?.html?.trim() || html));
     // TRANSICIÓN: sin copia solo puede venir de una pestaña que generó el informe con
     // la versión anterior. Se acepta el HTML del navegador, saneado y con plan. Pasados
     // unos días del despliegue: responder aquí 409 y quitar `html` del cuerpo.

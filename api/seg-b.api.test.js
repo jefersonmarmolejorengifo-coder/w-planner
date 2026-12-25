@@ -13,6 +13,7 @@ vi.mock('./_auth.js', async (orig) => ({
 
 const { default: sendReport } = await import('./send-report.js');
 const { default: openRetro } = await import('./open-retro.js');
+const { PIE_IA } = await import('./_email.js');
 const { enforceRateLimit, errorPublico } = await import('./_auth.js');
 
 let limite;
@@ -87,6 +88,17 @@ describe('send-report (S2, B12)', () => {
       limite = r;
       expect((await enviar()).statusCode).toBe(status);
       expect(red).not.toHaveBeenCalled();
+    });
+
+  it.each([['la copia del servidor', '<!doctype html><html><body><p>del servidor</p></body></html>'], ['el HTML del navegador', null]])(
+    '%s sale y se archiva con el pie de IA, una sola vez', async (_n, html) => {
+      copia = html && { html };
+      expect((await enviar()).statusCode).toBe(200);
+      const archivo = h.admin.ops.find((o) => o.table === 'report_history').payload;
+      for (const salida of [enviados()[0].html, archivo.html]) {
+        expect(salida).toContain(html ? 'del servidor' : 'del navegador');
+        expect(salida.split(PIE_IA)).toHaveLength(2);
+      }
     });
 
   it('con copia del servidor: se envía esa y los costos salen de ella', async () => {

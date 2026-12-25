@@ -1,5 +1,5 @@
 import { createSupabase, createAdminClient, fetchWithTimeout, getAppBaseUrl, secretoValido } from "./_auth.js";
-import { getResendConfig, normalizeRecipients, sanitizeReportHtml } from "./_email.js";
+import { getResendConfig, normalizeRecipients, sanitizeReportHtml, conPieIA } from "./_email.js";
 import { notificarPagoAlHub } from "./_hub-client.js";
 import { extractUsageMarker } from "../src/aiModels.js";
 
@@ -307,7 +307,7 @@ const SUBJECT_BY_TYPE = {
 
 async function sendAndArchive({ supabase, projectId, reportType, generated, recipients, range }) {
   const recipientsNorm = normalizeRecipients(recipients);
-  const safeHtml = sanitizeReportHtml(generated.html);
+  const safeHtml = conPieIA(sanitizeReportHtml(generated.html));
   const { apiKey, from } = getResendConfig();
   const subjectLabel = SUBJECT_BY_TYPE[reportType] || "Reporte";
 

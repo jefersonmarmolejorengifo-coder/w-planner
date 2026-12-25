@@ -8,7 +8,7 @@ import sitemap from '@astrojs/sitemap';
 export default defineConfig({
   site: 'https://productivityplus.softatumedida.com',
   trailingSlash: 'ignore',
-  integrations: [sitemap()],
+  integrations: [sitemap({ filter: (url) => !url.includes('/anterior/') })],
   build: {
     // Inlinar CSS pequeño reduce requests y mejora LCP; el resto va a archivos.
     inlineStylesheets: 'auto',

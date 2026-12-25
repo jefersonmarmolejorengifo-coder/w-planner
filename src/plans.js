@@ -72,7 +72,7 @@ export const PLANS = {
       "Reporte Scrum que caza tareas atascadas y riesgos antes de que exploten",
       "Reporte Semanal que prioriza tu backlog y mide el aporte de cada persona",
       "Análisis Mensual privado con el aporte real del equipo",
-      "Pulso del equipo con retros anónimas",
+      "Pulso del equipo con retros de equipo",
     ],
   },
   pro_team: {
@@ -90,7 +90,7 @@ export const PLANS = {
       "5 tableros con IA",
       "9 tableros en total",
       "Todo lo del plan Pro",
-      "Reportes con IA en todos tus tableros",
+      "Reportes con IA en tus 5 tableros con IA",
       "Visión consolidada cuando manejas más de un equipo",
     ],
   },

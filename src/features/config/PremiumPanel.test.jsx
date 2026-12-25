@@ -89,6 +89,11 @@ describe('D-7: Mercado Pago con la baja anotada', () => {
   });
 });
 
+it('IA apagada: avisa que tampoco salen los informes programados (api/cron.js)', async () => {
+  const p = await pintar({ tier: 'pro_power', fila: hub(), vivas: { mp_viva: false, hub_viva: true } });
+  expect(p.texto()).toMatch(/Inactiva\. No se generan reportes IA, tampoco los programados/);
+});
+
 describe('QA 5: lo cancelado no es lo vigente', () => {
   const fila = () => mp({ tier: 'free', status: 'cancelled', mp_preapproval_id: 'pre2',
     metadata: { provider: 'mercadopago', baja: 'cancelacion', hub_debajo: { tier: 'pro_solo', status: 'active', current_period_end: dia(20) } } });

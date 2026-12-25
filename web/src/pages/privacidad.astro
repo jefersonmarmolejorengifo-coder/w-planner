@@ -23,6 +23,7 @@ const jsonld = graph(
         <span class="eyebrow">Legal</span>
         <h1>Aviso de Privacidad</h1>
         <p class="small muted">Vigente desde el {VIGENCIA}</p>
+        <p class="small"><strong>Estos textos rigen desde el {VIGENCIA}. Hasta ese día rige la <a href="/anterior/privacidad" style="text-decoration: underline">versión anterior</a>.</strong> Los derechos que te da la ley los puedes ejercer desde ya.</p>
       </div>
     </section>
 
@@ -50,14 +51,13 @@ const jsonld = graph(
           </ul>
 
           <h2>2. ¿Qué datos recogemos?</h2>
-          <p><strong>Si nos escribes desde el sitio web:</strong> nombre, correo electrónico y el contenido de tu mensaje.</p>
+          <p><strong>Si nos escribes.</strong> Usamos tu nombre, tu correo y tu mensaje para responderte. No te enviamos publicidad, salvo que la aceptes aparte.</p>
           <p><strong>Si usas la aplicación</strong> (creas una cuenta y un equipo):</p>
           <ul>
-            <li>Nombre, correo electrónico y contraseña (almacenada cifrada, nunca en texto plano).</li>
-            <li>Datos de tu suscripción y del pago del plan (Pro, Pro Team o Pro Power).</li>
+            <li><strong>Datos de la cuenta.</strong> Nombre, correo electrónico, datos de tu suscripción y de tus pagos. Entras con un código que enviamos a tu correo; no usamos contraseña.</li>
             <li>Los nombres y correos de las personas que invitas a colaborar en tus tableros.</li>
           </ul>
-          <p><strong>Datos operativos que ingresas en tus tableros:</strong> proyectos, tareas, comentarios, sprints, OKRs y las respuestas que tu equipo da en las retros. Cuando generas un reporte o usas el chat con IA, el contenido relevante del tablero se envía a nuestro proveedor de IA para producir ese reporte o esa respuesta (ver sección 4).</p>
+          <p><strong>Datos operativos que ingresas en tus tableros:</strong> proyectos, tareas, comentarios, sprints, OKRs y las respuestas que tu equipo da en las retros. Cuando generas un reporte, se envía uno programado o usas el chat con IA, el contenido relevante del tablero va a nuestros proveedores de IA para producir ese reporte o esa respuesta (ver sección 4).</p>
           <p class="small muted">No pedimos datos sensibles (salud, religión, orientación política, biométricos, etc.). No los ingreses en la app.</p>
 
           <h2>3. ¿Para qué usamos tus datos?</h2>
@@ -73,52 +73,44 @@ const jsonld = graph(
           <h2>4. ¿Con quién compartimos tus datos?</h2>
           <p>
             Para que {site.name} funcione, nos apoyamos en proveedores tecnológicos que actúan
-            como <strong>encargados</strong> del tratamiento: tratan tus datos por cuenta
-            nuestra, bajo contrato y con deberes de confidencialidad y seguridad.
+            como <strong>encargados</strong> del tratamiento: tratan tus datos por cuenta nuestra, con deberes de confidencialidad y seguridad.
           </p>
           <table>
             <thead><tr><th>Proveedor</th><th>Para qué</th><th>Dónde se guardan los datos</th></tr></thead>
             <tbody>
               <tr><td>Supabase / Amazon Web Services (AWS)</td><td>Base de datos, autenticación y almacenamiento</td><td>Estados Unidos (AWS)</td></tr>
               <tr><td>Vercel</td><td>Alojamiento y funcionamiento de la app web</td><td>Estados Unidos / red global</td></tr>
-              <tr><td>Anthropic</td><td>Generación de los reportes y del chat con IA a partir de tu tablero</td><td>Estados Unidos</td></tr>
+              <tr><td>Anthropic</td><td>Generación de los demás reportes y del chat con IA a partir de tu tablero</td><td>Estados Unidos</td></tr>
+              <tr><td>Google (Gemini)</td><td>Redacción del informe Scrum a partir de tu tablero</td><td>Fuera de Colombia</td></tr>
               <tr><td>MercadoPago</td><td>Procesar el pago de tu suscripción</td><td>Colombia</td></tr>
               <tr><td>Wompi, vía el Hub de {site.company}</td><td>Procesar el pago de tu suscripción</td><td>Colombia</td></tr>
               <tr><td>Resend</td><td>Envío de correos transaccionales</td><td>Estados Unidos</td></tr>
+              <tr><td>Sentry</td><td>Registra errores técnicos; quitamos los datos personales que detectamos antes de enviarlos</td><td>Fuera de Colombia</td></tr>
+              <tr><td>Cloudflare</td><td>Comprueba que no eres un robot; recibe tu dirección IP y datos del navegador</td><td>Fuera de Colombia</td></tr>
             </tbody>
           </table>
           <p>No vendemos tus datos personales. Solo los compartimos con estos proveedores para prestarte el servicio, o cuando la ley o una autoridad lo exijan.</p>
 
-          <h2>5. Transferencia internacional de datos</h2>
           <p>
-            Como Supabase/AWS, Vercel, Anthropic y Resend almacenan o procesan datos
-            <strong>en el exterior (Estados Unidos)</strong>, al aceptar este aviso y nuestra
-            Política de Tratamiento <strong>autorizas expresamente</strong> que tus datos se
-            transmitan y alojen allí para las finalidades descritas (Ley 1581 de 2012,
-            artículo 26, literal a), amparada además en los contratos de tratamiento suscritos
-            con cada proveedor.
+            <strong>Informes con IA.</strong> Solo enviamos datos del proyecto a Google (Gemini) y a Anthropic si la IA del proyecto está activa. Si la apagas, no se genera ningún informe, tampoco los programados, y no se puede usar el chat. Los informes programados que dejes activos vuelven a salir si la enciendes de nuevo. Para el informe Scrum enviamos a Google (Gemini), fuera de Colombia, los nombres de los responsables, los números y títulos de tareas, los comentarios de las tareas con movimiento reciente (con el nombre de quien los escribió, cuando consta) y las cifras de avance. Para los demás informes y el chat enviamos a Anthropic, en Estados Unidos, los nombres, las tareas con sus detalles, los comentarios, las respuestas de retros y los informes anteriores de ese proyecto, y lo que se escribe en el chat. Con eso se escriben informes que describen el aporte, la carga y los bloqueos de cada integrante, y se responden preguntas de quien dirige el proyecto. <strong>El reporte evolutivo también interpreta el tono y el ánimo de lo que escribes.</strong> Nosotros no decidimos nada sobre ti con esos informes. Puedes pedir una copia de lo que hay sobre ti, corregirlo u oponerte escribiendo a quien dirige el proyecto o a <a href="mailto:info@softatumedida.com">info@softatumedida.com</a>.
           </p>
 
+          <h2>5. Envío de datos fuera de Colombia</h2>
+          <p>Estos proveedores tratan los datos por encargo nuestro y solo para prestarte el servicio. Es una transmisión de datos (Decreto 1074 de 2015, art. 2.2.2.25.5.1).</p>
+
           <h2>6. ¿Cuáles son tus derechos y cómo los ejerces?</h2>
-          <p>En cualquier momento puedes:</p>
-          <ul>
-            <li>Conocer, actualizar y rectificar tus datos.</li>
-            <li>Solicitar prueba de la autorización que otorgaste.</li>
-            <li>Saber cómo hemos usado tus datos.</li>
-            <li>Revocar la autorización o pedir que eliminemos tus datos (salvo que la ley nos obligue a conservarlos).</li>
-            <li>Presentar quejas ante la Superintendencia de Industria y Comercio (SIC).</li>
-          </ul>
           <p>
-            <strong>¿Cómo?</strong> Escríbenos a <strong>{CORREO}</strong> desde tu correo
-            registrado, indicando tu solicitud. Respondemos consultas en un máximo de
-            <strong>10 días hábiles</strong> (prorrogables 5 días hábiles) y reclamos en un
-            máximo de <strong>15 días hábiles</strong> (prorrogables 8 días hábiles).
+            <strong>Tus derechos.</strong> Puedes conocer, actualizar y corregir tus datos, pedir prueba de tu autorización, saber cómo los usamos, retirar tu autorización y pedir que los borremos, en cualquier momento y gratis. Solo conservamos lo que la ley o un contrato vigente nos obligue a guardar, y te decimos qué es.
           </p>
+          <p>
+            Escríbenos a <a href="mailto:info@softatumedida.com">info@softatumedida.com</a> o al <a href="tel:+573154642460">+57 315 464 2460</a>. Respondemos las <strong>consultas</strong> en máximo 10 días hábiles; si no alcanzamos, te avisamos el motivo y la fecha, y tardamos máximo 5 más. Respondemos los <strong>reclamos</strong> (corregir, borrar o retirar el permiso) en máximo 15 días hábiles, con hasta 8 más si te avisamos. Si a tu reclamo le falta información, te la pedimos dentro de los 5 días siguientes; si pasan 2 meses sin respuesta, entendemos que desististe.
+          </p>
+          <p>Si ya reclamaste y no quedaste conforme, puedes acudir a la <a href="https://www.sic.gov.co">Superintendencia de Industria y Comercio</a>.</p>
 
           <h2>7. Cómo conocer cambios en esta política</h2>
           <p>
             Este Aviso y la Política de Tratamiento están disponibles de forma permanente en
-            {site.domain} y dentro de la app. Si hacemos cambios sustanciales, te lo
+            {site.domain}. Si hacemos cambios sustanciales, te lo
             informaremos por el sitio, la app o por correo antes de que entren en vigor.
           </p>
 
@@ -126,10 +118,9 @@ const jsonld = graph(
           <p>
             Protegemos tus datos con medidas técnicas y organizativas razonables: cifrado en
             tránsito (HTTPS), aislamiento de datos por equipo/proyecto, control de acceso por
-            roles y buenas prácticas de gestión de credenciales. Conservamos tus datos mientras
-            dure tu relación con nosotros y, después, durante los plazos que exijan las
-            obligaciones legales; luego los eliminamos o anonimizamos.
-          </p>
+            roles y buenas prácticas de gestión de credenciales.</p>
+          <p><strong>Cuánto tiempo los guardamos.</strong> Los datos de tu cuenta, mientras esté activa. Si pides borrarlos, lo hacemos en el plazo de los reclamos: máximo 15 días hábiles. Los soportes de pagos y contabilidad se conservan 10 años (Ley 962 de 2005, art. 28). Nuestras bases de datos estarán vigentes mientras existan estas finalidades y plazos. Tus aportes en proyectos de otras personas quedan bajo la decisión de quien dirige ese proyecto.</p>
+          <p><strong>Incidentes.</strong> Si ocurre un incidente de seguridad con datos personales, lo reportamos a la Superintendencia de Industria y Comercio dentro de los 15 días hábiles siguientes a detectarlo.</p>
 
           <h2>9. Normas aplicables</h2>
           <ul>

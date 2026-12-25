@@ -79,6 +79,10 @@ function SprintRetroForm({ periodId, sprintName, projectId, onClose, onSubmitted
           <button onClick={onClose} style={{ background: "transparent", border: "none", fontSize: 22, cursor: "pointer", color: "#888" }}>×</button>
         </div>
 
+        <p style={{ fontSize: 13, lineHeight: 1.5, color: "#333", margin: "0 0 14px" }}>
+          Esta retro no es anónima. Tu nombre se guarda junto a tu respuesta. La app no lo muestra en los resultados, pero quien dirige el proyecto podría llegar a conocerlo. De las menciones a compañeros, la app le muestra solo el total. Tus textos también se usan en los informes con IA del equipo. No escribas datos de salud ni otros datos íntimos.
+        </p>
+
         {/* Emoji selector */}
         <div style={{ marginBottom: 14 }}>
           <div style={{ fontSize: 12, fontWeight: 600, color: "#555", marginBottom: 8 }}>¿Cómo te sentiste al cerrar este sprint?</div>
@@ -118,9 +122,6 @@ function SprintRetroForm({ periodId, sprintName, projectId, onClose, onSubmitted
 
         {/* Peer signals */}
         <div style={{ background: "#fafafa", borderRadius: 8, padding: 12, marginBottom: 14 }}>
-          <div style={{ fontSize: 12, color: "#666", marginBottom: 8, fontStyle: "italic" }}>
-            Las siguientes señalizaciones son <b>anónimas</b> para el resto del equipo. El PO solo ve conteos agregados.
-          </div>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
             <div>
               <div style={{ fontSize: 11, fontWeight: 600, color: "#27ae60", marginBottom: 4 }}>🌟 Quien aportó más estratégicamente</div>

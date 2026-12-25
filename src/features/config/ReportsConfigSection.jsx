@@ -15,7 +15,6 @@ const REPORT_TYPES = [
     desc: "Tu copiloto operativo. Caza tareas atascadas, riesgos de entrega y lo que hay que destrabar hoy, sin que revises el tablero. Llega solo dos veces por semana.",
     icon: "🏃",
     color: "#542c9c",
-    costPerMonth: "$0.33",
     endpoint: "/api/generate-scrum-report",
     defaultSchedule: { days: ["wednesday", "friday"], hour: 8 },
     defaultWindow: { days_back: 3, days_forward: 0 },
@@ -27,7 +26,6 @@ const REPORT_TYPES = [
     desc: "Tu radar de decisión. Convierte la semana en un diagnóstico ejecutivo: qué avanzó, qué frenó, cómo rindió cada persona y dónde poner el foco. Listo para reenviar a tu jefe.",
     icon: "📊",
     color: "#0aa0ab",
-    costPerMonth: "$0.85",
     endpoint: "/api/generate-report",
     defaultSchedule: { send_day: "monday", hour: 8, frequency: "weekly" },
     defaultWindow: { days_back: 7, days_forward: 7 },
@@ -36,10 +34,9 @@ const REPORT_TYPES = [
   {
     key: "monthly_team",
     title: "Análisis Mensual del Equipo",
-    desc: "Tu informe confidencial de gestión. Mide el aporte real de cada persona, separa a quien empuja de quien vende humo y compara contra los meses anteriores para mostrarte la tendencia.",
+    desc: "Tu informe confidencial de gestión. Muestra el aporte de cada persona con datos y lo compara con los meses anteriores.",
     icon: "🧠",
     color: "#ef7218",
-    costPerMonth: "$0.13",
     endpoint: "/api/generate-monthly-report",
     defaultSchedule: { send_day: "monday", week: 1, hour: 8 },
     defaultWindow: {},
@@ -293,8 +290,7 @@ function ReportCard({ def, row, onUpdateLocal, onSave, msg }) {
           </div>
           <div style={{ fontSize: 12, color: "#777", marginTop: 2 }}>{def.desc}</div>
           <div style={{ fontSize: 11, color: "#999", marginTop: 4 }}>
-            Costo aprox: <b>{def.costPerMonth}/proy/mes</b>
-            {row.last_sent && <> · Último envío: {new Date(row.last_sent).toLocaleString("es-CO")}</>}
+            {row.last_sent && <>Último envío: {new Date(row.last_sent).toLocaleString("es-CO")}</>}
           </div>
         </div>
         <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", fontSize: 12 }}>
@@ -381,6 +377,9 @@ function ReportCard({ def, row, onUpdateLocal, onSave, msg }) {
       <div style={{ marginBottom: 12 }}>
         <div style={{ fontSize: 11, fontWeight: 600, color: "#666", textTransform: "uppercase", letterSpacing: "0.06em", marginBottom: 6 }}>
           Destinatarios ({recipients.length}/10)
+        </div>
+        <div style={{ fontSize: 11, color: "#666", marginBottom: 6 }}>
+          Este informe habla de personas de tu equipo. Envíalo solo a quien deba conocerlo por su trabajo.
         </div>
         <div style={{ display: "flex", flexDirection: "column", gap: 4, marginBottom: 8 }}>
           {recipients.map(e => (

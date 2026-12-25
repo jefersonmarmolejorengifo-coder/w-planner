@@ -54,8 +54,8 @@ describe('buildRetroEmailHtml — marca e identidad visual', () => {
     expect(html).toContain('Responder ahora');
   });
 
-  it('conserva el aviso de anonimato de las señalizaciones', () => {
-    expect(html).toContain('Las señalizaciones son anónimas en la vista del PO');
+  it('avisa que la retro no es anónima', () => {
+    expect(html).toContain('Esta retro no es anónima. Tu nombre se guarda junto a tu respuesta.');
   });
 
   it('conserva la fecha límite y el nombre del proyecto', () => {

@@ -19,6 +19,8 @@ const { default: scrum } = await import('./generate-scrum-report.js');
 const { default: evolution } = await import('./generate-evolution.js');
 const { default: saveEvolution } = await import('./save-evolution.js');
 const { default: chat } = await import('./chat-stream.js');
+const { PIE_IA } = await import('./_email.js');
+const { embedUsageComment } = await import('../src/aiModels.js');
 
 const sse = (e) => `data: ${JSON.stringify(e)}\n`;
 const start = sse({ type: 'message_start', message: { usage: { input_tokens: 10 } } });
@@ -212,7 +214,7 @@ describe('cron (S3, S5)', () => {
     ]);
     const res = fakeRes();
     await cron(req({}, { authorization: 'Bearer secreto-cron-doble' }, 'GET'), res);
-    return { res, urls: red.mock.calls.map(([u]) => String(u)) };
+    return { res, red, urls: red.mock.calls.map(([u]) => String(u)) };
   };
   const marcas = () => h.db.ops.filter((o) => o.table === 'report_configs' && o.op === 'update');
 
@@ -233,6 +235,15 @@ describe('cron (S3, S5)', () => {
     expect(urls.filter((u) => u.includes('resend'))).toEqual([]);
     expect(marcas()).toHaveLength(2); // reservar y liberar
     expect(escrituras('uso_ia', 'update')).toMatchObject([{ estado: 'fallido' }]);
+  });
+
+  it('el informe programado sale y se archiva con el pie de IA, una sola vez', async () => {
+    const { red } = await correr('<!doctype html><html><body><p>semanal</p></body></html>' + embedUsageComment({ model: 'm' }));
+    const correo = red.mock.calls.find(([u]) => String(u).includes('resend'));
+    for (const salida of [JSON.parse(correo[1].body).html, escrituras('report_history', 'insert')[0].html]) {
+      expect(salida).toContain('semanal');
+      expect(salida.split(PIE_IA)).toHaveLength(2);
+    }
   });
 
   it('los informes salen antes que las retros', async () => {

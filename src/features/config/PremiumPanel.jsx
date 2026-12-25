@@ -357,8 +357,8 @@ export default function PremiumPanel({ projectId }) {
               <div style={{ fontSize: 14, fontWeight: 700, color: "#333" }}>IA en este proyecto</div>
               <div style={{ fontSize: 12, color: "#777", marginTop: 2 }}>
                 {project?.ia_enabled
-                  ? "Activa. Los reportes IA pueden dispararse manualmente o por cron."
-                  : "Inactiva. Los reportes IA están bloqueados hasta que la actives."}
+                  ? "Activa. Puedes generar reportes IA a mano y usar el chat según tu plan."
+                  : "Inactiva. No se generan reportes IA, tampoco los programados, ni se puede usar el chat. Los programados que dejes activos vuelven a salir si la activas de nuevo."}
               </div>
             </div>
             <button

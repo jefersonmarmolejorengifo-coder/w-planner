@@ -38,10 +38,13 @@ export const AI_PRICING = {
   "claude-opus-4-8":   { input: 5,    output: 25 },
 };
 
+// Lectura de caché como fracción del precio de input; el resto, 0.1.
+const CACHE_READ = { "claude-sonnet-5-6": 0.05, "claude-opus-5-6": 0.05 };
+
 // Calcula el costo en USD de una llamada a partir de los tokens reales que
 // devuelve el SDK/API (usage de Anthropic o usageMetadata de Gemini).
 // cacheWriteTokens/cacheReadTokens son específicos de Anthropic prompt-caching
-// (cache write = 1.25x el precio de input, cache read = 0.1x), y son 0 para
+// (cache write = 1.25x el precio de input, cache read = CACHE_READ), y son 0 para
 // proveedores sin caching (Gemini). Best-effort: nunca lanza, devuelve null
 // ante datos insuficientes o modelo desconocido para no romper la generación
 // ni el guardado del reporte por un cálculo de costo fallido.
@@ -53,7 +56,7 @@ export function computeCostUsd(modelId, { inputTokens, outputTokens, cacheWriteT
       inputTokens * price.input +
       outputTokens * price.output +
       (cacheWriteTokens || 0) * price.input * 1.25 +
-      (cacheReadTokens || 0) * price.input * 0.1
+      (cacheReadTokens || 0) * price.input * (CACHE_READ[modelId] ?? 0.1)
     ) / 1_000_000;
     return Number.isFinite(usd) ? usd : null;
   } catch {

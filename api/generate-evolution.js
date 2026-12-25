@@ -109,7 +109,7 @@ ESTRUCTURA OBLIGATORIA:
 ESTILO: cabecera gradiente #542c9c → #f5a623, padding 28px, texto blanco. Tarjetas con borde izquierdo 4px del color del estado emocional, padding 18px, sombra suave. Citas textuales en blockquote suave color #666.`;
 
 function buildUserPrompt({ project, periodStart, periodEnd, profiles, previousEvolutions, sprintPulses = [] }) {
-  const profilesTxt = profiles.map(p => `
+  const profilesTxt = profiles.filter(p => p.daysActive >= MIN_DAYS).map(p => `
 === ${p.name} ===
 - Días activos en el proyecto (histórico): ${p.daysActive}
 - Estado en este bimestre:
@@ -281,7 +281,8 @@ function buildProfiles({ tasks, commentsByAuthor, periodStart, periodEnd, daysAc
   for (const [author, msgs] of Object.entries(commentsByAuthor)) {
     const p = init(author);
     p.commentsCount = msgs.length;
-    p.commentsSample = msgs.slice(0, 5).map(m => `#${m.task_id}: ${m.text.slice(0, 200)}`);
+    // La fecha va pegada al id: `verbosidad_sin_cierre` cuenta palabras.
+    p.commentsSample = msgs.slice(0, 5).map(m => `#${m.task_id}[${m.created_at.slice(0, 10)}]: ${m.text.slice(0, 200)}`);
   }
 
   // Promedios del equipo (sobre quienes tocaron tareas)

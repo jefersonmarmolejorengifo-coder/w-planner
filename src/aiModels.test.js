@@ -54,6 +54,17 @@ describe('computeCostUsd (H-cost)', () => {
     expect(cost).toBeCloseTo(3 + 15 + 3.75 + 0.3, 6);
   });
 
+  it.each([
+    ['claude-sonnet-5-6', 0.10], ['claude-opus-5-6', 0.20], // 0.05x
+    ['claude-sonnet-4-6', 0.30], ['claude-opus-4-8', 0.50], ['gemini-2.5-flash', 0.03], // 0.1x
+  ])('lectura de caché de %s: $%f por millón', (modelo, usd) => {
+    expect(computeCostUsd(modelo, { inputTokens: 0, outputTokens: 0, cacheReadTokens: 1_000_000 })).toBeCloseTo(usd, 9);
+  });
+
+  it.each([['claude-sonnet-5-6', 2.5], ['claude-opus-5-6', 5]])('la escritura de caché de %s sigue a 1.25x', (modelo, usd) => {
+    expect(computeCostUsd(modelo, { inputTokens: 0, outputTokens: 0, cacheWriteTokens: 1_000_000 })).toBeCloseTo(usd, 9);
+  });
+
   it('devuelve null (no inventa un precio) para un modelo desconocido', () => {
     expect(computeCostUsd('modelo-que-no-existe', { inputTokens: 100, outputTokens: 100 })).toBeNull();
   });

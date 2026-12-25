@@ -321,7 +321,7 @@ export default async function handler(req) {
 
   // Mensajes = historial + turno actual. El contexto va al system con
   // cache_control para que después del primer turno se cobre como cache_read
-  // (10% del input) en lugar de input fresco (100%). Esto baja el costo del
+  // (5% del input) en lugar de input fresco (100%). Esto baja el costo del
   // chat ~80% en sesiones de varios turnos.
   const messages = [];
   for (const m of (history || [])) {
@@ -336,11 +336,10 @@ export default async function handler(req) {
   messages.push({ role: "user", content: userMessageClean });
 
   const isFirstTurn = !(history || []).some(m => m.role === "assistant");
-  const contextSystemBlock = `<contexto>\n${context}\n</contexto>\n\n${
-    isFirstTurn
-      ? "Al responder el primer mensaje del PO, sustituye el saludo formal por una bienvenida breve mencionando que ya cargaste los datos del equipo."
-      : "Continúa la conversación con base en el contexto cargado."
-  }`;
+  // Esta frase cambia entre turnos: va fuera del bloque con caché.
+  const fraseTurno = isFirstTurn
+    ? "Al responder el primer mensaje del PO, sustituye el saludo formal por una bienvenida breve mencionando que ya cargaste los datos del equipo."
+    : "Continúa la conversación con base en el contexto cargado.";
 
   const senal = senalModelo(req, 240000); // por encima del peor caso medido
   const anthropicReq = {
@@ -359,7 +358,8 @@ export default async function handler(req) {
       stream: true,
       system: [
         { type: "text", text: SYSTEM_PROMPT, cache_control: { type: "ephemeral" } },
-        { type: "text", text: contextSystemBlock, cache_control: { type: "ephemeral" } },
+        { type: "text", text: `<contexto>\n${context}\n</contexto>`, cache_control: { type: "ephemeral" } },
+        { type: "text", text: fraseTurno },
       ],
       messages,
     }),

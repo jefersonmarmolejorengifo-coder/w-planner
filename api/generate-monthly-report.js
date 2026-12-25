@@ -214,7 +214,7 @@ ESTRUCTURA OBLIGATORIA:
 
 1. Encabezado morado-naranja: "Análisis Mensual del Equipo · {mes año}". Subtítulo: "Reporte privado para el PO".
 
-2. **Lo que pasó este mes** (2-3 párrafos): contexto general del avance del equipo este mes vs el promedio histórico.
+2. **Lo que pasó este mes** (2-3 párrafos): contexto general del avance del equipo este mes, comparado con los informes anteriores si los hay.
 
 3. **Top aportadores reales** (no por cantidad, por valor): 3 personas con números concretos.
 

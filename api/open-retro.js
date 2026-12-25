@@ -46,8 +46,8 @@ export function buildRetroEmailHtml({ sprintName, projectName, closesAtLocal, ap
         <li>Un párrafo de lo que no te gustó</li>
         <li>Tres señalizaciones sobre tus compañeros del sprint</li>
       </ul>
-      ${ctaButton(safeAppUrl, "Responder ahora")}
-      ${paragraph("Las señalizaciones son anónimas en la vista del PO. Solo se ven los conteos agregados.")}`;
+      ${paragraph("Esta retro no es anónima. Tu nombre se guarda junto a tu respuesta. La app no lo muestra en los resultados, pero quien dirige el proyecto podría llegar a conocerlo. De las menciones a compañeros, la app le muestra solo el total. Tus textos también se usan en los informes con IA del equipo. No escribas datos de salud ni otros datos íntimos.")}
+      ${ctaButton(safeAppUrl, "Responder ahora")}`;
 
   return layout({
     title: `Retro pendiente · ${safeSprintName}`,

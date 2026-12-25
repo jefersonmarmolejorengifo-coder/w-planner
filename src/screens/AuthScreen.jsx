@@ -313,6 +313,9 @@ export default function AuthScreen() {
                 <label htmlFor="auth-email" style={lbl}>Correo electrónico</label>
                 <input id="auth-email" style={inp} type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="tu@correo.com" autoFocus disabled={loading} />
               </div>
+              <div style={{ fontSize: 11.5, color: "rgba(255,255,255,0.6)", lineHeight: 1.5 }}>
+                Usamos tu correo para enviarte el código de acceso. <a href="/tratamiento-datos" target="_blank" rel="noopener" style={{ color: "inherit" }}>Política de datos</a>
+              </div>
               {error && <div role="alert" style={{ fontSize: 12, color: "#f87171", fontWeight: 500 }}>{error}</div>}
               <button type="submit" className="pp-auth-primary" disabled={loading || !captchaListo}
                 style={{ background: (loading || !captchaListo) ? "#555" : "linear-gradient(135deg,#bf5803,#a94d02)", color: "#fff", border: "none", borderRadius: 10, padding: "13px", cursor: (loading || !captchaListo) ? "default" : "pointer", fontWeight: 700, fontSize: 14, width: "100%", boxShadow: (loading || !captchaListo) ? "none" : "0 4px 20px rgba(191,88,3,0.4)", marginTop: 4, fontFamily: "inherit" }}>

@@ -10,7 +10,7 @@ import {
   handleApiError,
 } from "./_auth.js";
 import { getResendConfig } from "./_email.js";
-import { escapeHtml, layout, heading, paragraph, ctaButton, infoBox } from "./_email-brand.js";
+import { escapeHtml, layout, heading, paragraph, ctaButton, infoBox, SITE_URL } from "./_email-brand.js";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -36,7 +36,7 @@ export function buildInviteEmailHtml({ projectName, inviteCode, inviteUrl }) {
     title: `Invitación a ${safeProjectName}`,
     preheader: `Te invitaron a colaborar en ${safeProjectName} en Productivity-Plus`,
     contentHtml,
-    footerNote: "Recibes este correo porque alguien te invitó a un proyecto en Productivity-Plus.",
+    footerNote: `Recibes este correo porque alguien te invitó a un proyecto en Productivity-Plus. Usamos tu correo solo para enviarte esta invitación. Responsable: SOFT A TU MEDIDA S.A.S. <a href="${SITE_URL}/tratamiento-datos">Política de datos</a>`,
   });
 }
 

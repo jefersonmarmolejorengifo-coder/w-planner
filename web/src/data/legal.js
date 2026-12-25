@@ -21,4 +21,6 @@ export const CORREO_DERECHOS = CORREO;
 
 // Fecha de entrada en vigencia de las 3 políticas (se actualiza a mano si
 // se publica una versión nueva).
-export const VIGENCIA = '18 de julio de 2026';
+export const VIGENCIA = '10 de enero de 2027';
+// Versión que se conserva publicada en /anterior/* hasta que rija la nueva.
+export const VIGENCIA_ANTERIOR = '18 de julio de 2026';

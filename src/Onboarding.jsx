@@ -9,6 +9,7 @@
 // - target: CSS selector del elemento real (usar data-tour="..." en el JSX).
 // - sin target: paso informativo, modal centrado.
 
+import AvisoLegal from "./features/legal/AvisoLegal";
 import React, { useEffect, useState, useRef, useLayoutEffect } from "react";
 
 const ROLES = {
@@ -82,8 +83,8 @@ const TOUR_SCRIPTS = {
       emoji: "🌡",
       title: "Pulso del equipo: voz cruda de tu gente",
       body: [
-        { label: "Qué es", text: "Al cerrar un sprint, cada participante que tocó tareas recibe una invitación a una mini-retro de 5 minutos: 1 emoji (cómo se sintió) + 2 párrafos (lo que les gustó / lo que no) + 3 señalizaciones anónimas a compañeros (guerrero estratégico / podría dar más / la pasó difícil). Tienen 7 días para responder." },
-        { label: "Cómo se ve aquí", text: "Esta vista te muestra el agregado por sprint cerrado: distribución de emojis (cuántos 💪 vs 😴), rankings anónimos de las 3 señalizaciones con conteos, y los textos completos sin atribución. La identidad de quién envió cada señal es invisible, solo el sistema sabe; tú ves agregados." },
+        { label: "Qué es", text: "Al cerrar un sprint, cada participante que tocó tareas recibe una invitación a una mini-retro de 5 minutos: 1 emoji (cómo se sintió) + 2 párrafos (lo que les gustó / lo que no) + 3 señalizaciones a compañeros (guerrero estratégico / podría dar más / la pasó difícil). Tienen 7 días para responder." },
+        { label: "Cómo se ve aquí", text: "Esta vista te muestra el agregado por sprint cerrado: distribución de emojis (cuántos 💪 vs 😴), rankings de las 3 señalizaciones con conteos, y los textos completos sin atribución. La app no muestra quién envió cada señal; tú ves agregados." },
         { label: "Cómo usarlo en la retro", text: "Empieza por la distribución de emojis: '¿Por qué este sprint hay más 😴 que el anterior?'. Sigue con los textos agregados. Termina con las señalizaciones: las personas reconocidas como guerreros (4+ votos) merecen reconocimiento público; las marcadas 'la pasaron difícil' merecen un 1:1 contigo sin esperar a la siguiente retro." },
         { label: "Errores comunes", text: "1) Tratar de adivinar quién envió cada señal, rompe la confianza del sistema. 2) Confrontar a alguien en plena retro con 'tú apareces como could_give_more', escalada innecesaria; 1:1 privado. 3) Ignorar el pulso bajo asumiendo 'ya pasará', sprint con 3+ 😴/😡 sin acción se vuelve patrón." },
         { label: "Tip pro (SM)", text: "Documenta el pulso por sprint en tu cuaderno. Después de 3-4 sprints, los patrones aparecen: 'Pedro siempre recibe could_give_more cuando hay sprints con muchas tareas técnicas', eso te dice de su asignación, no de su voluntad. Es la información más honesta que vas a tener sobre tu equipo." },
@@ -162,9 +163,9 @@ const TOUR_SCRIPTS = {
       title: "Reportes IA por correo: tu narrativa automática",
       body: [
         { label: "Qué son", text: "Tres reportes generados por IA y enviados por correo en fechas configuradas. Cada uno tiene audiencia y costo distintos. NO hay envío manual, solo salen en la fecha programada para mantener cadencia y evitar disparos accidentales que inflen el costo." },
-        { label: "Reporte Scrum (bi-semanal)", text: "Operativo, para el equipo técnico. Tareas atascadas, próximas a vencer, alertas. Configurable: hasta 2 días por semana (default miércoles 8am + viernes 5pm). Costo ≈ $0.30/proyecto/mes. Tu reporte como SM." },
-        { label: "Reporte Semanal del PO (lunes 8am)", text: "Narrativa ejecutiva. Métricas, análisis por persona, recomendaciones de qué hacer la próxima semana. Con caching para abaratar el costo. Costo ≈ $0.40/proyecto/mes. Cadencia fija, no es configurable el día." },
-        { label: "Análisis Mensual del Equipo (1er lunes del mes)", text: "Privado, solo para el owner. El más profundo: ejes del equipo, vende-humo, lentos, repetitivos, comparativa con meses anteriores. Costo ≈ $0.12/proyecto/mes." },
+        { label: "Reporte Scrum (bi-semanal)", text: "Operativo, para el equipo técnico. Tareas atascadas, próximas a vencer, alertas. Configurable: hasta 2 días por semana (default miércoles 8am + viernes 5pm). Tu reporte como SM." },
+        { label: "Reporte Semanal del PO (lunes 8am)", text: "Narrativa ejecutiva. Métricas, análisis por persona, recomendaciones de qué hacer la próxima semana. Cadencia fija, no es configurable el día." },
+        { label: "Análisis Mensual del Equipo (1er lunes del mes)", text: "Privado, solo para el owner. El más profundo: ejes del equipo, aporte de cada persona con datos, lentos, repetitivos, comparativa con meses anteriores." },
         { label: "Tip pro (SM)", text: "Los destinatarios son por reporte, no global. Puedes mandar el Scrum a un canal de Slack (con un email-to-channel) sin que el equipo reciba el Semanal del PO. Mantén el Mensual restringido al owner, habla de personas en clave honesta y no debería circular." },
       ],
     },
@@ -178,7 +179,7 @@ const TOUR_SCRIPTS = {
     {
       emoji: "👔",
       title: "Hola, Product Owner",
-      body: "Te voy a llevar 7 paradas por las features que más vas a usar. Si tienes plan Pro o Enterprise, hay análisis IA poderosos esperándote.",
+      body: "Te voy a llevar 7 paradas por las features que más vas a usar. Si tienes plan de pago, hay análisis IA poderosos esperándote.",
     },
     {
       tab: "board",
@@ -219,11 +220,11 @@ const TOUR_SCRIPTS = {
       emoji: "💎",
       title: "Evolutivo profesional (Pro Power+)",
       body: [
-        { label: "Qué es", text: "Cada 60 días generas un reporte individual por persona: una 'tarjeta profesional' con análisis de 4 capas. Cifras (aporte total, tareas, KRs empujados, dimensiones donde brilla), sentimiento (cómo se sintió según retros y comentarios), contexto causal (qué bloqueos enfrentó), y reconocimiento social (cómo lo ven sus compañeros vía señalizaciones anónimas)." },
-        { label: "Por qué cada 60 días", text: "Dos razones. Una: 60 días es la ventana mínima para detectar tendencias reales (un solo sprint malo es ruido). Dos: usa el modelo más potente y cada generación cuesta ~$0.34/proyecto. Generar mensualmente cuadruplica costo sin entregar más insight. El gating de 60 días lo enforza la DB." },
-        { label: "Qué información usa", text: "Tareas del periodo + comentarios + reportes mensuales + retros (señalizaciones anónimas) + perfiles. Si las tareas no tienen comentarios o las retros no se responden, el evolutivo es más pobre, la riqueza depende de la captura del día a día. Sin bitácora, no hay narrativa." },
+        { label: "Qué es", text: "Cada 60 días generas un reporte individual por persona: una 'tarjeta profesional' con análisis de 4 capas. Cifras (aporte total, tareas, KRs empujados, dimensiones donde brilla), sentimiento (cómo se sintió según retros y comentarios), contexto causal (qué bloqueos enfrentó), y reconocimiento social (cómo lo ven sus compañeros vía señalizaciones)." },
+        { label: "Por qué cada 60 días", text: "60 días es la ventana mínima para detectar tendencias reales (un solo sprint malo es ruido). Ese límite lo aplica el sistema." },
+        { label: "Qué información usa", text: "Tareas del periodo + comentarios + reportes mensuales + retros (señalizaciones) + perfiles. Si las tareas no tienen comentarios o las retros no se responden, el evolutivo es más pobre, la riqueza depende de la captura del día a día. Sin bitácora, no hay narrativa." },
         { label: "Cómo usarlo en 1:1s", text: "Llega con la tarjeta de la persona. Empieza por SENTIMIENTO ('Veo que te sentiste 😟 los últimos 2 sprints, cuéntame'). Sigue con RECONOCIMIENTO ('Tus compañeros te marcaron guerrero estratégico,¿qué crees que vieron?'). Termina con CIFRAS solo si toca conversación de desempeño. NO uses las tarjetas para evaluar; úsalas para preguntar." },
-        { label: "Errores comunes", text: "1) Compartir la tarjeta CON la persona, fue construida para tu lectura, no la suya; comparte conclusiones, no la fuente. 2) Confrontar con cifras antes de explorar contexto. 3) Tratar el evolutivo como performance review, es una foto bimensual, no veredicto." },
+        { label: "Errores comunes", text: "1) Si la persona pide lo que dice de ella, tiene derecho a conocerlo. 2) Confrontar con cifras antes de explorar contexto. 3) Tratar el evolutivo como performance review, es una foto bimensual, no veredicto." },
         { label: "Tip pro", text: "Después de generar el evolutivo, agenda 1:1 con las 2-3 personas que más CAMBIARON (creció Pedro, cayó Diego, despertó Marcela). El evolutivo es más valioso para detectar cambio que para evaluar estado absoluto." },
       ],
     },
@@ -231,12 +232,12 @@ const TOUR_SCRIPTS = {
       tab: "chat",
       target: '[data-tour="tab-chat"]',
       emoji: "💬",
-      title: "Chat IA: tu consultor de talento en vivo",
+      title: "Chat IA: pregunta por tu equipo en vivo",
       body: [
-        { label: "Qué es", text: "Conversación en lenguaje natural con una IA cargada con: tu último evolutivo, tus 2 últimos reportes mensuales, estado actual de tareas, comentarios recientes y descripción del proyecto. Solo Enterprise (350k COP/mes)." },
+        { label: "Qué es", text: "Conversación en lenguaje natural con una IA cargada con: tu último evolutivo, tus 2 últimos reportes mensuales, estado actual de tareas, comentarios recientes y descripción del proyecto. Solo en el plan Pro Power ($210.000 COP/mes)." },
         { label: "Qué puedes preguntarle", text: "Operativo: '¿Quién tiene más carga ahora?', '¿Por qué Diego se atrasa?', '¿Qué tareas llevan >5 días bloqueadas?'. Estratégico: 'Arma una célula de 3 personas para un proyecto de pagos', 'Quién encajaría como tech lead'. Responde con evidencia (cita IDs de tareas, comentarios)." },
         { label: "Qué NO responde", text: "Está protegido para hablar SOLO de tu proyecto y tu equipo. Cultura general, historia, recetas, política, deportes, código no relacionado → te redirige con mensaje fijo. No es un chatbot genérico, es un consultor especializado en TU contexto. Esto evita 'fuga' del recurso pago a casos ajenos." },
-        { label: "Cuota: 100 mensajes/mes/proyecto", text: "Cada pregunta tuya cuenta 1 mensaje. La cuota se renueva el 1 del mes. Cuando quedan ≤10 ves aviso debajo del input. Al llegar a 0, el input se bloquea hasta el próximo mes. Esto controla el costo (sin tope sería cheque en blanco, $0.05+ por mensaje) y disciplina el uso." },
+        { label: "Cuota: 100 mensajes/mes/proyecto", text: "Cada pregunta tuya cuenta 1 mensaje. La cuota se renueva el 1 del mes. Cuando quedan ≤10 ves aviso debajo del input. Al llegar a 0, el input se bloquea hasta el próximo mes. El tope también te ayuda a priorizar las preguntas." },
         { label: "Errores comunes", text: "1) Usar el chat para 'preguntar al aire', gastas cuota en cosas que un grep en tu lista resuelve. 2) Pedir información fuera de su contexto (no sabe cosas pasadas el último evolutivo). 3) Esperar consejo de cosas íntimas del equipo, el chat ve datos, no relaciones humanas." },
         { label: "Tip pro", text: "Antes de cada planning o 1:1, gasta 2-3 mensajes preguntando '¿qué patrón nuevo ves desde el último evolutivo?' o '¿quién aparece como riesgo?'. Llegas a la reunión con hipótesis, no improvisando. Es el caso de uso donde más rinde la cuota." },
       ],
@@ -247,11 +248,10 @@ const TOUR_SCRIPTS = {
       emoji: "🌡",
       title: "Pulso del equipo: voz cruda después del sprint",
       body: [
-        { label: "Qué es", text: "Al cerrar un sprint, cada participante recibe una mini-retro de 5 minutos: 1 emoji + 2 párrafos (gustó/no gustó) + 3 señalizaciones anónimas (guerrero estratégico / podría dar más / la pasó difícil). 7 días para responder. Esta tab te muestra el agregado." },
-        { label: "Anonimato real, no cosmético", text: "La identidad de quién envió cada señal es invisible en tu vista. Ves agregados: 'Laura recibió 5 votos como guerrera estratégica' pero nunca 'Pedro votó por Laura'. La DB sí guarda atribución (para evitar duplicados) pero el frontend del PO y los reportes solo exponen conteos." },
+        { label: "Qué es", text: "Al cerrar un sprint, cada participante recibe una mini-retro de 5 minutos: 1 emoji + 2 párrafos (gustó/no gustó) + 3 señalizaciones (guerrero estratégico / podría dar más / la pasó difícil). 7 días para responder. Esta tab te muestra el agregado." },
         { label: "Qué hacer con cada señal", text: "Guerrero estratégico (4+ votos): reconócelo público en standup. Podría dar más (3+ votos): explora si es asignación mala o desmotivación,1:1 contigo o con el SM. La pasó difícil (3+ votos): URGENTE 1:1, no esperes al siguiente sprint. Emoji bajo (3+ 😴/😡): conversación con el SM sobre carga o claridad de objetivos." },
         { label: "Cómo entra al evolutivo", text: "Los textos gustó/no-gustó alimentan el análisis de sentimiento del evolutivo bimensual. Las señalizaciones aparecen como 'reconocimiento social' en cada tarjeta. Sin retros respondidas, el evolutivo pierde la capa más humana, se vuelve solo cifras." },
-        { label: "Errores comunes", text: "1) Confrontar con la señalización ('apareces como could_give_more'), rompes el anonimato implícito y la próxima retro nadie es honesto. 2) Ignorar pulso bajo asumiendo queja temporal. 3) Tratar señalizaciones como votos democráticos sobre desempeño, son indicadores, no veredictos." },
+        { label: "Errores comunes", text: "1) Confrontar con la señalización ('apareces como could_give_more'), rompes la confianza y en la próxima retro nadie es honesto. 2) Ignorar pulso bajo asumiendo queja temporal. 3) Tratar señalizaciones como votos democráticos sobre desempeño, son indicadores, no veredictos." },
         { label: "Tip pro (PO)", text: "Mira la EVOLUCIÓN entre sprints. Lo importante no es 'Pedro tuvo 3 could_give_more este sprint', sino 'Pedro lleva 3 sprints consecutivos con could_give_more creciente'. Patrón > foto." },
       ],
     },
@@ -325,7 +325,7 @@ const TOUR_SCRIPTS = {
         { label: "Qué son", text: "Tres reportes generados por IA y enviados por correo en fechas configuradas. Sin envío manual, solo automático para mantener cadencia y evitar inflar el costo. Como PO, dos son TUS lecturas obligatorias (Semanal + Mensual) y el Scrum es solo de contexto." },
         { label: "Reporte Scrum (bi-semanal)", text: "Para el equipo técnico, no para ti. Tareas atascadas, alertas, próximas a vencer. Hasta 2 días/semana configurables. Puedes desactivarlo en TU correo y dejarlo solo para el equipo si no quieres ruido." },
         { label: "Reporte Semanal del PO (lunes 8am)", text: "TU reporte. Narrativa ejecutiva con análisis por persona, recomendaciones, balance de tipos de tarea. Llega los lunes 8am, léelo antes de planning. Es como si un consultor te dejara un brief sobre la mesa cada lunes." },
-        { label: "Análisis Mensual del Equipo (1er lunes del mes)", text: "TU lectura más profunda. PRIVADO, solo owner. Ejes del equipo, vende-humo, lentos, repetitivos, comparativa con meses anteriores. NO compartas este reporte, está escrito asumiendo que tú eres quien decide. Con caching. Costo ≈ $0.12/mes." },
+        { label: "Análisis Mensual del Equipo (1er lunes del mes)", text: "TU lectura más profunda. PRIVADO, solo owner. Ejes del equipo, aporte de cada persona con datos, lentos, repetitivos, comparativa con meses anteriores. Es confidencial: está escrito para quien dirige el equipo." },
         { label: "Errores comunes", text: "1) Reenviar el mensual al equipo, está escrito en clave honesta sobre personas, no para circular. 2) No leer el semanal y solo basarse en standups, pierdes patrones que tu memoria no captura. 3) Saturar destinatarios, mantén ≤3 por reporte para que se respete." },
         { label: "Tip pro", text: "Bloquea 30 minutos cada lunes para leer el semanal antes de cualquier otra reunión. Bloquea 1 hora el primer lunes del mes para el mensual. Estos dos hábitos solos justifican el costo del plan Pro Power." },
       ],
@@ -382,9 +382,9 @@ const TOUR_SCRIPTS = {
       emoji: "📝",
       title: "Retrospectiva: 5 minutos honestos al cerrar sprint",
       body: [
-        { label: "Qué te llega", text: "Cuando el SM cierra un sprint, recibes un banner en 'Mi día' + un correo. Tienes 7 días para responder. La retro toma 5 minutos: 1 emoji (cómo te sentiste), 2 párrafos cortos (qué te gustó / qué no), y 3 señalizaciones anónimas a compañeros." },
+        { label: "Qué te llega", text: "Cuando el SM cierra un sprint, recibes un banner en 'Mi día' + un correo. Tienes 7 días para responder. La retro toma 5 minutos: 1 emoji (cómo te sentiste), 2 párrafos cortos (qué te gustó / qué no), y 3 señalizaciones a compañeros." },
         { label: "Las 3 señalizaciones", text: "Eliges UN compañero para cada categoría: 'aportó estratégicamente' (alguien que destacó por calidad de trabajo), 'podría dar más' (alguien que crees no rindió al máximo de su potencial), 'la pasó difícil' (alguien que viste con sobrecarga o bloqueos). Solo 3 nombres, no un ranking, fuerza priorización." },
-        { label: "Cómo se ven en el lado del PO/SM", text: "El PO ve agregados: 'Laura recibió 5 votos como guerrera estratégica'. NUNCA ve quién mandó qué voto. La identidad se guarda en la DB solo para evitar duplicados, pero el frontend del PO y los reportes solo muestran conteos. El SM ve lo mismo si tiene acceso al Pulso." },
+        { label: "Cómo se ven en el lado del PO/SM", text: "El PO ve agregados: 'Laura recibió 5 votos como guerrera estratégica'. La app del PO y los reportes solo muestran conteos. El SM ve lo mismo si tiene acceso al Pulso." },
         { label: "Por qué responder honesto importa", text: "Tus respuestas alimentan el evolutivo bimensual. Las personas reconocidas como guerreros estratégicos en varias retros consecutivas reciben reconocimiento; las marcadas 'could_give_more' en patrón aparecen como subutilizadas o desalineadas en su tarjeta. La calidad del análisis depende 100% de tu honestidad." },
         { label: "Errores comunes", text: "1) Responder rápido sin pensar y poner los mismos 3 nombres siempre, el patrón se nota y diluye la señal. 2) 'No quiero quemar a Pedro', si no señalas could_give_more cuando aplica, el sistema cree que todo va bien con él. 3) Saltarse retros, el evolutivo de ese ciclo pierde la voz de tu sprint." },
         { label: "Tip pro", text: "Antes de responder, tómate 1 minuto para repasar mentalmente las tareas del sprint: ¿quién destacó realmente? ¿con quién no pude colaborar bien? Las 3 señalizaciones son tu voz al PO y al SM, úsalas con conciencia." },
@@ -565,6 +565,7 @@ export default function Onboarding({ supabase, authUser, activeTab, setActiveTab
 
   return (
     <>
+      {!showTour && <AvisoLegal />}
       {showTour && (
         <TourOverlay
           role={viewRole}

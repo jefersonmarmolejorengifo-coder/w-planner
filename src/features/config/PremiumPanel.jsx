@@ -121,7 +121,7 @@ export default function PremiumPanel({ projectId }) {
         {isPaid && (
           <div style={{ marginTop: 12 }}>
             <div style={{ fontSize: 12, opacity: 0.9, marginBottom: 10 }}>
-              Suscripción activa. Gestiona o cancela tu plan desde el panel de Soft a Tu Medida.
+              Suscripción activa. Si pagas por Wompi, gestiona o cancela tu plan con el botón de abajo. Si pagaste por Mercado Pago, cancela en tu cuenta de Mercado Pago o escribe a info@softatumedida.com.
             </div>
             <button
               type="button"
@@ -154,8 +154,8 @@ export default function PremiumPanel({ projectId }) {
               <div style={{ fontSize: 14, fontWeight: 700, color: "#333" }}>IA en este proyecto</div>
               <div style={{ fontSize: 12, color: "#777", marginTop: 2 }}>
                 {project?.ia_enabled
-                  ? "Activa. Los reportes IA pueden dispararse manualmente o por cron."
-                  : "Inactiva. Los reportes IA están bloqueados hasta que la actives."}
+                  ? "Activa. Puedes generar reportes IA a mano y usar el chat según tu plan."
+                  : "Inactiva. No puedes generar reportes a mano ni usar el chat. Los reportes programados no se desactivan con este botón: márcalos como inactivos en Reportes IA por correo y guarda."}
               </div>
             </div>
             <button

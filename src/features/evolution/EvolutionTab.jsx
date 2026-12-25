@@ -133,7 +133,7 @@ export default function EvolutionTab({ projectId, isOwner }) {
         <div style={{ fontSize: 56, marginBottom: 14 }}>💎</div>
         <h3 style={{ margin: "0 0 8px 0", color: "#542c9c" }}>Evolutivo profesional</h3>
         <p style={{ color: "#666", fontSize: 14, maxWidth: 540, margin: "0 auto 16px" }}>
-          Tarjetas profesionales por miembro con rol detectado, fortalezas, oportunidades, y recomendaciones de células para distintos tipos de proyecto. Esta feature requiere <b>Pro Power</b> o <b>Enterprise</b> con IA activa en este proyecto.
+          Tarjetas profesionales por miembro con rol detectado, fortalezas, oportunidades, y recomendaciones de células para distintos tipos de proyecto. Esta feature requiere el plan <b>Pro Power</b> con IA activa en este proyecto.
         </p>
         <p style={{ color: "#999", fontSize: 12 }}>Configúralo en Configuración del proyecto.</p>
       </div>
@@ -235,11 +235,14 @@ function EvolutionRender({ id }) {
 
   // Render en iframe sandboxed para aislar estilos del resto de la app.
   return (
-    <iframe
-      title="Evolutivo profesional"
-      srcDoc={html}
-      style={{ width: "100%", height: "75vh", border: "none", background: "#fff" }}
-      sandbox="allow-same-origin"
-    />
+    <>
+      <iframe
+        title="Evolutivo profesional"
+        srcDoc={html}
+        style={{ width: "100%", height: "75vh", border: "none", background: "#fff" }}
+        sandbox="allow-same-origin"
+      />
+      <p style={{ fontSize: 12, color: "#666" }}>Hecho con inteligencia artificial. Puede tener errores: revísalo antes de usarlo.</p>
+    </>
   );
 }

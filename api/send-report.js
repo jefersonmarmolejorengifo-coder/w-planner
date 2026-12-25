@@ -8,7 +8,7 @@ import {
   getBearerToken,
   handleApiError,
 } from "./_auth.js";
-import { getResendConfig, normalizeRecipients, sanitizeReportHtml } from "./_email.js";
+import { getResendConfig, normalizeRecipients, sanitizeReportHtml, conPieIA } from "./_email.js";
 
 const REPORT_TYPE_LABELS = {
   scrum: "Reporte Scrum",
@@ -57,7 +57,7 @@ export default async function handler(req, res) {
     await assertProjectAccess(supabase, user, projectId, { ownerOnly: true });
 
     const recipients = normalizeRecipients(emails);
-    const safeHtml = sanitizeReportHtml(html);
+    const safeHtml = conPieIA(sanitizeReportHtml(html));
     const { apiKey, from } = getResendConfig();
 
     const label = REPORT_TYPE_LABELS[reportType] || "Reporte";

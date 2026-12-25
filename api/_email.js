@@ -118,6 +118,13 @@ export const normalizeRecipients = (emails) => {
 
 // Sanitiza el HTML del reporte usando sanitize-html con allowlist explícita.
 // Reemplaza el sanitizador regex anterior, frágil ante HTML malformado.
+export const PIE_IA = "Hecho con inteligencia artificial. Puede tener errores: revísalo antes de usarlo.";
+
+export const conPieIA = (html) => {
+  const pie = `<p style="font-size:12px;color:#666;">${PIE_IA}</p>`;
+  return /<\/body>/i.test(html) ? html.replace(/<\/body>/i, `${pie}</body>`) : html + pie;
+};
+
 export const sanitizeReportHtml = (html) => {
   const value = String(html || "");
 

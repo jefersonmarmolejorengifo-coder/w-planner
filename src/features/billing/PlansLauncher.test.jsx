@@ -64,12 +64,24 @@ describe('PlansLauncher con el pago del Hub encendido', () => {
     expect(assign).not.toHaveBeenCalled();
   });
 
-  it('un 503 del panel que sí dice mp_viva: false deja comprar', async () => {
-    vi.stubGlobal('fetch', responde({ error: 'sin panel', mp_viva: false, hub_viva: false }, 503));
+  it('mp_viva: false deja comprar', async () => {
+    vi.stubGlobal('fetch', responde({ url: 'x', mp_viva: false, hub_viva: false }));
     await comprar();
     await waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
     expect(assign.mock.calls[0][0]).toMatch(/^https:\/\/panel\.softatumedida\.com\/checkout\/w-planner\/propower\?/);
     expect(toast).not.toHaveBeenCalled();
+  });
+
+  // El 503 con mp_viva dice que al servidor le falta la configuración del Hub; sin su secreto, el
+  // aviso del cobro se rechaza: se pagaría sin recibir el plan (pasarela-wompi.md, punto 2).
+  it('un 503 por falta de configuración del Hub no abre el pago, avisa y lo registra', async () => {
+    const registro = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.stubGlobal('fetch', responde({ error: 'sin panel', mp_viva: false, hub_viva: false }, 503));
+    await comprar();
+    await waitFor(() => expect(toast.mock.calls.length + assign.mock.calls.length).toBeGreaterThan(0));
+    expect(assign).not.toHaveBeenCalled();
+    expect(toast.mock.calls[0][1]).toEqual({ type: 'error' });
+    expect(registro).toHaveBeenCalled();
   });
 });
 

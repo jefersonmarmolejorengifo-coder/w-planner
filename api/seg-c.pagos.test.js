@@ -64,6 +64,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(AHORA);
   vi.stubEnv('MP_ACCESS_TOKEN', 'doble');
+  vi.stubEnv('VITE_WOMPI_CHECKOUT_ENABLED', 'false'); // mp-subscribe solo opera como respaldo
   vi.stubEnv('MP_WEBHOOK_SECRET', 'secreto-doble');
   vi.stubEnv('HUB_WEBHOOK_URL', '');
   for (const m of ['log', 'warn', 'error']) vi.spyOn(console, m).mockImplementation(() => {});
@@ -293,6 +294,8 @@ describe('B-6: solo rechazado o cancelado quitan la espera', () => {
   const abrir = async () => {
     const res = fakeRes();
     await mpSubscribe(req({ tier: 'pro_solo' }, { authorization: 'Bearer t' }), res);
+    // Que el 409 sea por la espera, no por otro motivo.
+    if (res.statusCode === 409) expect(res.body.error).toMatch(/ya autorizaste un pago/);
     return res.statusCode;
   };
   const esperando = () => ({ user_id: 'u1', tier: 'free', status: 'pending', mp_preapproval_id: 'pre1',

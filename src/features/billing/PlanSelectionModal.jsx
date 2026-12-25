@@ -5,7 +5,7 @@ import { ALL_PLANS, PLAN_CONTACT_EMAIL } from "../../plans";
 // Pantalla de selección de planes (modal a pantalla completa). Lee el catálogo
 // de src/plans.js (ALL_PLANS) y muestra cada plan con sus características.
 //   - currentTier: tier activo del usuario (capacity.tier) → marca "Tu plan".
-//   - onSubscribe(tier): dispara el checkout de Mercado Pago (planes 'buy').
+//   - onSubscribe(tier): dispara el checkout (Wompi; MP de respaldo) (planes 'buy').
 //   - ctaType 'contact' (Enterprise) abre un correo a PLAN_CONTACT_EMAIL.
 // Extraído del monolito (H-002) y cargado con React.lazy para sacarlo del bundle inicial.
 export default function PlanSelectionModal({ currentTier, busy, referralCode, onSubscribe, onClose, wompiOn = false }) {

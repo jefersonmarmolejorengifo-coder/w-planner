@@ -11,6 +11,7 @@ const clave = `${cuerpo}.${crypto.createHmac('sha256', JWT).update(cuerpo).diges
 Object.assign(process.env, {
   SUPABASE_URL: 'http://db.doble', SUPABASE_ANON_KEY: 'doble', VITE_SUPABASE_URL: 'http://db.doble', VITE_SUPABASE_ANON_KEY: 'doble', SUPABASE_SERVICE_ROLE_KEY: clave, MP_ACCESS_TOKEN: 'doble',
   MP_WEBHOOK_SECRET: 'secreto-doble', HUB_WEBHOOK_SECRET: 'secreto-hub-doble', HUB_WEBHOOK_URL: '',
+  VITE_WOMPI_CHECKOUT_ENABLED: 'false', // mp-subscribe solo opera como respaldo
 });
 
 let mp = {}, pagos = {}, creadas = 0;

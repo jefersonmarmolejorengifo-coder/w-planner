@@ -37,6 +37,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(AHORA);
   vi.stubEnv('MP_ACCESS_TOKEN', 'doble');
+  vi.stubEnv('VITE_WOMPI_CHECKOUT_ENABLED', 'false'); // mp-subscribe solo opera como respaldo
   vi.stubEnv('MP_WEBHOOK_SECRET', 'secreto-doble');
   vi.stubEnv('HUB_WEBHOOK_SECRET', 'secreto-hub-doble');
   vi.stubEnv('HUB_WEBHOOK_URL', '');
@@ -152,7 +153,9 @@ describe('mp-subscribe: un intento abandonado no pisa un plan vivo (V7)', () => 
 
   it.each([[23, 409], [25, 200]])('autorizado hace %i h sin primer pago: %i', async (horas, status) => {
     base(fila({ tier: 'free', status: 'pending', metadata: { mp_pendiente: { id: 'x', autorizado_en: new Date(AHORA - horas * 3600_000).toISOString() } } }));
-    expect((await abrir()).statusCode).toBe(status);
+    const res = await abrir();
+    expect(res.statusCode).toBe(status);
+    if (status === 409) expect(res.body.error).toMatch(/ya autorizaste un pago/);
   });
 });
 

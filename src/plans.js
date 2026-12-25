@@ -5,8 +5,9 @@
 // Editar aquí cambia, sin tocar la base de datos ni el panel de Mercado Pago:
 //   1. lo que se MUESTRA en la pantalla de selección de planes y los botones
 //      de upgrade, y
-//   2. lo que se COBRA en Mercado Pago (api/mp-subscribe.js arma el
+//   2. lo que se COBRA en el respaldo, Mercado Pago (api/mp-subscribe.js arma el
 //      auto_recurring con estos valores).
+//   Por Wompi, la vía por defecto, el precio que se cobra es el del Hub.
 //
 // ⚠️ Los LÍMITES de capacidad (iaProjects / totalProjects) y el acceso al CHAT
 // se ENFORCE en la base de datos (tier_limits + RPC user_ia_capacity /
@@ -25,9 +26,15 @@ export const PLAN_FREQUENCY = { frequency: 1, frequency_type: "months" };
 // Correo al que apunta el soporte comercial. Edítalo aquí.
 export const PLAN_CONTACT_EMAIL = "ventas@softatumedida.com";
 
+// Pasarela de los pagos nuevos: Wompi (checkout del Hub) por defecto. Solo el valor
+// exacto 'false' pasa al respaldo (Mercado Pago); para volver, quitar la variable o
+// ponerla en 'true' y volver a desplegar. Único sitio que la lee: la app le pasa
+// import.meta.env y la API process.env.
+export const wompiActivo = (env) => env.VITE_WOMPI_CHECKOUT_ENABLED !== 'false';
+
 // ctaType:
 //   'free' → plan base, sin pago (botón informativo).
-//   'buy'  → comprable self-serve vía Mercado Pago (api/mp-subscribe).
+//   'buy'  → comprable self-serve vía Wompi (Hub); respaldo: api/mp-subscribe.
 export const PLANS = {
   free: {
     tier: "free",

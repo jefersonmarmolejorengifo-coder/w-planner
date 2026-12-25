@@ -1,5 +1,9 @@
 # Setup Mercado Pago — Sistema premium
 
+> Mercado Pago es el **respaldo**: por defecto se cobra por Wompi vía el Hub. Para pasar a MP,
+> `VITE_WOMPI_CHECKOUT_ENABLED=false` y redesplegar; para volver, quitarla (o `true`) y redesplegar.
+> Los webhooks y la cancelación de MP siguen activos en ambos casos.
+
 Guía paso a paso para activar las suscripciones recurrentes después de aplicar la migración 016.
 
 ## 1. Cuenta y credenciales

@@ -16,7 +16,7 @@ import {
   planVivo,
 } from "./_auth.js";
 import { conIntento, conRetirada, esperaPrimerPago, guardarPlan, hubSigueVivo, intentosDe, leerPlan, planAlDia } from "./mp-webhook.js";
-import { PLANS, PLAN_CURRENCY, PLAN_FREQUENCY } from "../src/plans.js";
+import { PLANS, PLAN_CURRENCY, PLAN_FREQUENCY, wompiActivo } from "../src/plans.js";
 
 export const config = { runtime: "nodejs", maxDuration: 30 };
 
@@ -40,6 +40,8 @@ export default async function handler(req, res) {
   applyCors(req, res);
   if (req.method === "OPTIONS") return res.status(200).end();
   if (req.method !== "POST") return res.status(405).json({ error: "Method not allowed" });
+  // Con Wompi activo solo llega aquí una pestaña con la versión anterior de la app.
+  if (wompiActivo(process.env)) return res.status(409).json({ error: "Recarga la página para pagar" });
 
   try {
     const { tier, referral_code: referralCodeFromBody } = req.body || {};

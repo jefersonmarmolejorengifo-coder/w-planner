@@ -39,10 +39,9 @@ describe('AI_MODELS (H-022)', () => {
 });
 
 describe('computeCostUsd (H-cost)', () => {
-  it('calcula el costo de Gemini Flash con el precio real jul-2026 ($0.30/$2.50)', () => {
-    // Regresión directa del bug: antes se cobraba a $1.50/$9.00 (precio viejo).
-    const cost = computeCostUsd('gemini-2.5-flash', { inputTokens: 1_000_000, outputTokens: 1_000_000 });
-    expect(cost).toBeCloseTo(0.30 + 2.50, 6);
+  it('calcula el costo de Haiku 5.5 ($0.10/$0.50)', () => {
+    const cost = computeCostUsd('claude-haiku-5-5', { inputTokens: 1_000_000, outputTokens: 1_000_000 });
+    expect(cost).toBeCloseTo(0.10 + 0.50, 6);
   });
 
   it('calcula el costo de Sonnet 4.6 incluyendo cache write/read', () => {
@@ -56,7 +55,7 @@ describe('computeCostUsd (H-cost)', () => {
 
   it.each([
     ['claude-sonnet-5-6', 0.10], ['claude-opus-5-6', 0.20], // 0.05x
-    ['claude-sonnet-4-6', 0.30], ['claude-opus-4-8', 0.50], ['gemini-2.5-flash', 0.03], // 0.1x
+    ['claude-sonnet-4-6', 0.30], ['claude-opus-4-8', 0.50], ['claude-haiku-5-5', 0.01], // 0.1x
   ])('lectura de caché de %s: $%f por millón', (modelo, usd) => {
     expect(computeCostUsd(modelo, { inputTokens: 0, outputTokens: 0, cacheReadTokens: 1_000_000 })).toBeCloseTo(usd, 9);
   });

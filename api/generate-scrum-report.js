@@ -17,7 +17,8 @@ import {
 } from "./_auth.js";
 import { AI_MODELS, computeCostUsd } from "../src/aiModels.js";
 
-export const config = { runtime: "edge" };
+// Node y no Edge: sin streaming puede tardar más de los 25 s que Edge da para empezar a responder.
+export const config = { runtime: "nodejs", maxDuration: 90 };
 
 function jsonError(msg, status, headers) {
   return jsonResponse({ error: msg }, status, headers);
@@ -232,7 +233,7 @@ function htmlToPlainText(html) {
     .trim();
 }
 
-export default async function handler(req) {
+export async function handler(req) {
   const headers = corsHeaders(getOrigin(req));
   if (req.method === "OPTIONS") return new Response(null, { status: 200, headers });
   if (req.method !== "POST") return jsonError("Method not allowed", 405, headers);
@@ -335,18 +336,13 @@ export default async function handler(req) {
   const fechaGen = new Date().toLocaleDateString("es-CO", { weekday: "long", year: "numeric", month: "long", day: "numeric" });
   const userPrompt = buildScrumUserPrompt(metrics, fechaGen);
 
-  // Acepta cualquiera de los dos nombres por convención.
-  const googleKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
-  if (!googleKey) {
-    console.error("[generate-scrum] falta GEMINI_API_KEY o GOOGLE_API_KEY");
+  if (!process.env.ANTHROPIC_API_KEY) {
+    console.error("[ia] ANTHROPIC_API_KEY no está configurada");
     return jsonError("El generador de reportes no está disponible. Intenta más tarde.", 503, headers);
   }
 
-  // Gemini Flash via REST. Bajo costo, rápido, suficiente para narrativa
-  // operativa. No streaming: tamaño esperado es modesto (5-8 KB).
-  // GEMINI_MODEL es configurable por env var: por defecto 2.5-flash (estable);
-  // se puede cambiar a "gemini-3.5-flash" sin redeploy.
-  const model = process.env.GEMINI_MODEL || AI_MODELS.scrumReport.id;
+  // Sin streaming: el tamaño esperado es modesto (5-8 KB).
+  const model = AI_MODELS.scrumReport.id;
   const uso = { project_id: Number(projectId), user_id: user?.id ?? null, clase: "informe:scrum", periodo_inicio: weekStart, periodo_fin: weekEnd };
   const fallo = async (detalle, tokens = { modelo: model }) => {
     console.error("[generate-scrum]", detalle);
@@ -354,54 +350,55 @@ export default async function handler(req) {
     return jsonError("No se pudo generar el reporte Scrum. Intenta de nuevo en unos minutos.", 502, headers);
   };
 
-  let geminiData;
+  let data;
   try {
-    const geminiRes = await fetchWithTimeout(
-      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": googleKey,
-        },
-        body: JSON.stringify({
-          contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-          systemInstruction: { parts: [{ text: SYSTEM_PROMPT_SCRUM }] },
-          generationConfig: {
-            temperature: 0.5,
-            maxOutputTokens: 8192,
-          },
-        }),
-        signal: senalModelo(req, 55000), // LLM: timeout largo
-      }
-    );
-    if (!geminiRes.ok) {
-      return await fallo(`el modelo respondió ${geminiRes.status}: ${await geminiRes.text().catch(() => "")}`);
+    const res = await fetchWithTimeout("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": process.env.ANTHROPIC_API_KEY,
+        "anthropic-version": "2023-06-01",
+      },
+      body: JSON.stringify({
+        model,
+        max_tokens: 16000, // incluye el razonamiento, activo por defecto en Haiku 5.5
+        output_config: { effort: "low" },
+        system: SYSTEM_PROMPT_SCRUM,
+        messages: [{ role: "user", content: userPrompt }],
+      }),
+      signal: senalModelo(req, 55000), // LLM: timeout largo
+    });
+    if (!res.ok) {
+      return await fallo(`el modelo respondió ${res.status}: ${await res.text().catch(() => "")}`);
     }
-    geminiData = await geminiRes.json();
+    data = await res.json();
   } catch (err) {
     return await fallo(`sin respuesta del modelo: ${err?.message}`);
   }
 
-  const html = geminiData?.candidates?.[0]?.content?.parts?.[0]?.text || "";
-  const finishReason = geminiData?.candidates?.[0]?.finishReason || "STOP";
+  const texto = (data?.content || []).filter(b => b.type === "text").map(b => b.text).join("");
+  // Desde el doctype y sin la cerca de Markdown final: send-report exige que empiece así.
+  const inicio = texto.search(/<!doctype html/i);
+  const desde = inicio < 0 ? "" : texto.slice(inicio);
+  // Hasta el último </html>: lo que venga detrás no va al correo. Truncado no lo trae.
+  const html = (desde.match(/^[\s\S]*<\/html>/i)?.[0] ?? desde.trim().replace(/```$/, "")).trim();
+  const finishReason = data?.stop_reason ?? null;
 
-  const usage = geminiData?.usageMetadata || {};
-  const inputTokens  = usage.promptTokenCount     || null;
-  const outputTokens = usage.candidatesTokenCount || null;
-  // Precio centralizado en AI_PRICING (src/aiModels.js): Gemini 2.5 Flash real
-  // es $0.30/$2.50 por 1M tokens. Antes esto tenía el precio viejo ($1.50/$9.00)
-  // hardcodeado acá, ~5x el costo real. Si `model` (override por GEMINI_MODEL)
-  // no está en la tabla de precios, computeCostUsd devuelve null en vez de
-  // inventar un costo con un precio que no le corresponde.
-  const costUsd = computeCostUsd(model, { inputTokens, outputTokens });
+  const usage = data?.usage || {};
+  const sinCache = usage.input_tokens ?? null;
+  const cacheWriteTokens = usage.cache_creation_input_tokens || 0;
+  const cacheReadTokens = usage.cache_read_input_tokens || 0;
+  const inputTokens  = sinCache === null ? null : sinCache + cacheWriteTokens + cacheReadTokens;
+  const outputTokens = usage.output_tokens ?? null;
+  // Al costo van las categorías por separado: la caché tiene otro precio.
+  const costUsd = computeCostUsd(model, { inputTokens: sinCache, outputTokens, cacheWriteTokens, cacheReadTokens });
 
   const tokens = { modelo: model, tokens_input: inputTokens, tokens_output: outputTokens, cost_usd: costUsd };
 
-  if (!html.toLowerCase().includes("<!doctype html") || !["STOP", "MAX_TOKENS"].includes(finishReason)) {
+  if (!html || !["end_turn", "max_tokens"].includes(finishReason)) {
     return await fallo(`respuesta sin HTML válido (${finishReason})`, tokens);
   }
-  const truncated = finishReason === "MAX_TOKENS";
+  const truncated = finishReason === "max_tokens";
   // Copia del servidor: es la que envía send-report. El cron archiva la suya.
   if (user) await registrarUsoIa(admin, { ...uso, ...tokens, html, detalle: truncated ? "truncado" : null });
 
@@ -416,3 +413,5 @@ export default async function handler(req) {
     truncated,
   }, 200, headers);
 }
+
+export default { fetch: handler };

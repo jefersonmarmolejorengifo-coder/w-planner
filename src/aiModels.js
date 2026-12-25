@@ -16,36 +16,34 @@ export const AI_MODELS = {
   evolution:     { id: "claude-opus-5-6",   label: "Opus 5.6" },
   // Chat IA en vivo (api/chat-stream.js).
   chat:          { id: "claude-sonnet-5-6", label: "Sonnet 5.6" },
-  // Reporte Scrum (api/generate-scrum-report.js) — Gemini, override por GEMINI_MODEL.
-  scrumReport:   { id: "gemini-2.5-flash",  label: "Gemini Flash" },
+  // Reporte Scrum (api/generate-scrum-report.js).
+  scrumReport:   { id: "claude-haiku-5-5",  label: "Haiku 5.5" },
 };
 
 // ─────────────────────────────────────────────────────────────────────────
 // Precios y cálculo de costo (USD por 1M tokens, verificado dic-2026).
 //
-// Única fuente de verdad de precios: antes `generate-scrum-report.js` traía
-// un precio de Gemini hardcodeado y desactualizado ($1.50/$9.00, ~5x el real)
-// que sobreestimaba el costo. Centralizarlo aquí evita que un endpoint aislado
-// quede con un precio viejo cuando el proveedor los actualiza.
-//
-// Si GEMINI_MODEL apunta a un modelo fuera de esta tabla, computeCostUsd
-// devuelve null (no inventa un precio): mejor "sin dato" que un costo falso.
+// Única fuente de verdad de precios: centralizarlos evita que un endpoint
+// aislado quede con un precio viejo cuando el proveedor los actualiza.
+// Un modelo fuera de esta tabla da null en computeCostUsd (no inventa un precio):
+// mejor "sin dato" que un costo falso.
 export const AI_PRICING = {
-  "gemini-2.5-flash":  { input: 0.30, output: 2.50 },
   "claude-sonnet-5-6": { input: 2,    output: 10 },
   "claude-opus-5-6":   { input: 4,    output: 20 },
   "claude-sonnet-4-6": { input: 3,    output: 15 },
   "claude-opus-4-8":   { input: 5,    output: 25 },
+  // ponytail: tarifa de prompts hasta 100K tokens; por encima sube y habría que escalonarla.
+  "claude-haiku-5-5":  { input: 0.10, output: 0.50 },
 };
 
 // Lectura de caché como fracción del precio de input; el resto, 0.1.
 const CACHE_READ = { "claude-sonnet-5-6": 0.05, "claude-opus-5-6": 0.05 };
 
 // Calcula el costo en USD de una llamada a partir de los tokens reales que
-// devuelve el SDK/API (usage de Anthropic o usageMetadata de Gemini).
-// cacheWriteTokens/cacheReadTokens son específicos de Anthropic prompt-caching
-// (cache write = 1.25x el precio de input, cache read = CACHE_READ), y son 0 para
-// proveedores sin caching (Gemini). Best-effort: nunca lanza, devuelve null
+// devuelve la API (usage de Anthropic).
+// cacheWriteTokens/cacheReadTokens son del prompt-caching
+// (cache write = 1.25x el precio de input, cache read = CACHE_READ).
+// Best-effort: nunca lanza, devuelve null
 // ante datos insuficientes o modelo desconocido para no romper la generación
 // ni el guardado del reporte por un cálculo de costo fallido.
 export function computeCostUsd(modelId, { inputTokens, outputTokens, cacheWriteTokens = 0, cacheReadTokens = 0 } = {}) {

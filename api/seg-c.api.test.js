@@ -15,7 +15,7 @@ vi.mock('./_auth.js', async (orig) => ({
 const { default: openRetro } = await import('./open-retro.js');
 const { default: weekly } = await import('./generate-report.js');
 const { default: monthly } = await import('./generate-monthly-report.js');
-const { default: scrum } = await import('./generate-scrum-report.js');
+const { handler: scrum } = await import('./generate-scrum-report.js');
 const { default: evolution } = await import('./generate-evolution.js');
 const { default: chat } = await import('./chat-stream.js');
 

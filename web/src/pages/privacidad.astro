@@ -57,7 +57,7 @@ const jsonld = graph(
             <li><strong>Datos de la cuenta.</strong> Nombre, correo electrónico, datos de tu suscripción y de tus pagos. Entras con un código que enviamos a tu correo; no usamos contraseña.</li>
             <li>Los nombres y correos de las personas que invitas a colaborar en tus tableros.</li>
           </ul>
-          <p><strong>Datos operativos que ingresas en tus tableros:</strong> proyectos, tareas, comentarios, sprints, OKRs y las respuestas que tu equipo da en las retros. Cuando generas un reporte, se envía uno programado o usas el chat con IA, el contenido relevante del tablero va a nuestros proveedores de IA para producir ese reporte o esa respuesta (ver sección 4).</p>
+          <p><strong>Datos operativos que ingresas en tus tableros:</strong> proyectos, tareas, comentarios, sprints, OKRs y las respuestas que tu equipo da en las retros. Cuando generas un reporte, se envía uno programado o usas el chat con IA, el contenido relevante del tablero va a nuestro proveedor de IA para producir ese reporte o esa respuesta (ver sección 4).</p>
           <p class="small muted">No pedimos datos sensibles (salud, religión, orientación política, biométricos, etc.). No los ingreses en la app.</p>
 
           <h2>3. ¿Para qué usamos tus datos?</h2>
@@ -80,8 +80,7 @@ const jsonld = graph(
             <tbody>
               <tr><td>Supabase / Amazon Web Services (AWS)</td><td>Base de datos, autenticación y almacenamiento</td><td>Estados Unidos (AWS)</td></tr>
               <tr><td>Vercel</td><td>Alojamiento y funcionamiento de la app web</td><td>Estados Unidos / red global</td></tr>
-              <tr><td>Anthropic</td><td>Generación de los demás reportes y del chat con IA a partir de tu tablero</td><td>Estados Unidos</td></tr>
-              <tr><td>Google (Gemini)</td><td>Redacción del informe Scrum a partir de tu tablero</td><td>Fuera de Colombia</td></tr>
+              <tr><td>Anthropic</td><td>Generación de los reportes y del chat con IA a partir de tu tablero</td><td>Estados Unidos</td></tr>
               <tr><td>MercadoPago</td><td>Procesar el pago de tu suscripción</td><td>Colombia</td></tr>
               <tr><td>Wompi, vía el Hub de {site.company}</td><td>Procesar el pago de tu suscripción</td><td>Colombia</td></tr>
               <tr><td>Resend</td><td>Envío de correos transaccionales</td><td>Estados Unidos</td></tr>
@@ -92,7 +91,7 @@ const jsonld = graph(
           <p>No vendemos tus datos personales. Solo los compartimos con estos proveedores para prestarte el servicio, o cuando la ley o una autoridad lo exijan.</p>
 
           <p>
-            <strong>Informes con IA.</strong> Solo enviamos datos del proyecto a Google (Gemini) y a Anthropic si la IA del proyecto está activa. Si la apagas, no se genera ningún informe, tampoco los programados, y no se puede usar el chat. Los informes programados que dejes activos vuelven a salir si la enciendes de nuevo. Para el informe Scrum enviamos a Google (Gemini), fuera de Colombia, los nombres de los responsables, los números y títulos de tareas, los comentarios de las tareas con movimiento reciente (con el nombre de quien los escribió, cuando consta) y las cifras de avance. Para los demás informes y el chat enviamos a Anthropic, en Estados Unidos, los nombres, las tareas con sus detalles, los comentarios, las respuestas de retros y los informes anteriores de ese proyecto, y lo que se escribe en el chat. Con eso se escriben informes que describen el aporte, la carga y los bloqueos de cada integrante, y se responden preguntas de quien dirige el proyecto. <strong>El reporte evolutivo también interpreta el tono y el ánimo de lo que escribes.</strong> Nosotros no decidimos nada sobre ti con esos informes. Puedes pedir una copia de lo que hay sobre ti, corregirlo u oponerte escribiendo a quien dirige el proyecto o a <a href="mailto:info@softatumedida.com">info@softatumedida.com</a>.
+            <strong>Informes con IA.</strong> Solo enviamos datos del proyecto a Anthropic si la IA del proyecto está activa. Si la apagas, no se genera ningún informe, tampoco los programados, y no se puede usar el chat. Los informes programados que dejes activos vuelven a salir si la enciendes de nuevo. Enviamos a Anthropic, en Estados Unidos, lo siguiente: para el informe Scrum, los nombres de los responsables, los números y títulos de tareas, los comentarios de las tareas con movimiento reciente (con el nombre de quien los escribió, cuando consta) y las cifras de avance; para los demás informes y el chat, los nombres, las tareas con sus detalles, los comentarios, las respuestas de retros y los informes anteriores de ese proyecto, y lo que se escribe en el chat. Con eso se escriben informes que describen el aporte, la carga y los bloqueos de cada integrante, y se responden preguntas de quien dirige el proyecto. <strong>El reporte evolutivo también interpreta el tono y el ánimo de lo que escribes.</strong> Nosotros no decidimos nada sobre ti con esos informes. Puedes pedir una copia de lo que hay sobre ti, corregirlo u oponerte escribiendo a quien dirige el proyecto o a <a href="mailto:info@softatumedida.com">info@softatumedida.com</a>.
           </p>
 
           <h2>5. Envío de datos fuera de Colombia</h2>

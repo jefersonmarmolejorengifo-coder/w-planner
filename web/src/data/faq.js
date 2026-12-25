@@ -21,7 +21,7 @@ export const faqs = [
   },
   {
     q: '¿Los datos de mi equipo son privados?',
-    a: 'Sí. Cada equipo trabaja aislado por proyecto y los datos viven detrás de tu cuenta, no en páginas públicas. Solo entra quien tú invitas. Si usas la IA o los informes programados, el contenido del tablero se envía a nuestros proveedores para generarlos: Google (Gemini) en el informe Scrum, y Anthropic en los demás informes y en el chat.',
+    a: 'Sí. Cada equipo trabaja aislado por proyecto y los datos viven detrás de tu cuenta, no en páginas públicas. Solo entra quien tú invitas. Si usas la IA o los informes programados, el contenido del tablero se envía a Anthropic, nuestro proveedor de IA, para generar los informes y las respuestas del chat.',
   },
   {
     q: '¿Puedo empezar gratis?',

@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { supabase } from "../../supabaseClient";
 import { getAuthJsonHeaders } from "../../lib/authHeaders";
+import { tomarSesion } from "../../lib/sesion";
 import { extractUsageMarker } from "../../aiModels";
 import { fechaColombiaHoy, isoLocal } from '../../lib/format';
 
@@ -112,6 +113,7 @@ export default function ReportsConfigSection({ projectId }) {
       return;
     }
     setMsg(m => ({ ...m, [type]: "⏳ Generando..." }));
+    const sigue = tomarSesion();
     try {
       const headers = await getAuthJsonHeaders();
       // Calcular ventana similar a lo que hace el cron
@@ -202,6 +204,7 @@ export default function ReportsConfigSection({ projectId }) {
       // last_sent es la marca que el cron lee (api/cron.js:29) para no volver a
       // enviar. Si no se graba, el informe puede salir otra vez solo y el
       // cliente lo recibe duplicado: hay que decirlo, no callarlo.
+      if (!sigue()) return;
       const { data: marked, error: markErr } = await supabase.from("report_configs")
         .update({ last_sent: new Date().toISOString() })
         .eq("project_id", projectId)

@@ -75,7 +75,7 @@ SELECT qa.eq('invitado sin user_id ve el proyecto', qa.run('d','select * from pr
 SELECT qa.eq('lectores de users_premium sin plan_vigente',
   (SELECT coalesce(string_agg(proname, ',' ORDER BY proname),'') FROM pg_proc
     WHERE pronamespace='public'::regnamespace AND prosrc ILIKE '%users_premium%' AND prosrc NOT ILIKE '%plan_vigente%'),
-  'admin_set_user_plan,hub_aplicar_hecho');  -- hub_aplicar_hecho (tarea B) escribe la fila; no decide acceso
+  'admin_set_user_plan,conservar_prueba_legal,hub_aplicar_hecho');  -- ninguna decide acceso: hub_aplicar_hecho escribe la fila y conservar_prueba_legal solo mira si hubo pagos
 DELETE FROM public.users_premium WHERE user_id = qa.u('a');
 INSERT INTO public.users_premium(user_id,tier,status) VALUES (qa.u('a'),'pro_power','active');
 

@@ -4,6 +4,7 @@ import { getAuthJsonHeaders } from '../../lib/authHeaders';
 import { getReferralCode } from '../../hooks/useReferralCapture';
 import { useToast } from '../../ui/Toast';
 import { wompiActivo } from '../../plans';
+import { tomarSesion } from '../../lib/sesion';
 
 const PlanSelectionModal = lazy(() => import('./PlanSelectionModal'));
 
@@ -11,10 +12,13 @@ const PlanSelectionModal = lazy(() => import('./PlanSelectionModal'));
 // CADA apertura del modal y en cada instancia montada (header + landing). El tier
 // es estable dentro de la sesión: cambiarlo navega a la pasarela (window.location
 // .assign) y el retorno recarga la página, reseteando este módulo. Cacheamos la
-// promesa para no repetir el RPC en cada apertura.
+// promesa para no repetir el RPC en cada apertura, y de quién es: otra cuenta
+// que entre en el mismo navegador no hereda el plan de la anterior.
 let _tierPromise = null;
-const fetchTier = () => {
-  if (!_tierPromise) {
+let _tierCuenta;
+const fetchTier = (cuenta) => {
+  if (!_tierPromise || _tierCuenta !== cuenta) {
+    _tierCuenta = cuenta;
     _tierPromise = supabase.rpc("user_ia_capacity").single().then(({ data }) => data?.tier || "free");
   }
   return _tierPromise;
@@ -24,7 +28,7 @@ const fetchTier = () => {
 // (Wompi por defecto, Mercado Pago de respaldo). Se usa en el header (junto a notificaciones) y en el landing
 // (antes de crear un tablero). Encapsula el estado del modal, el tier actual y
 // el disparo del pago, para que la compra viva fuera de Configuración.
-export default function PlansLauncher({ variant = "header" }) {
+export default function PlansLauncher({ variant = "header", cuenta }) {
   const toast = useToast();
   const [open, setOpen] = useState(false);
   const [currentTier, setCurrentTier] = useState("free");
@@ -33,9 +37,9 @@ export default function PlansLauncher({ variant = "header" }) {
 
   useEffect(() => {
     let cancelled = false;
-    fetchTier().then((tier) => { if (!cancelled) setCurrentTier(tier); });
+    fetchTier(cuenta).then((tier) => { if (!cancelled) setCurrentTier(tier); });
     return () => { cancelled = true; };
-  }, [open]);
+  }, [open, cuenta]);
 
   // Mapeo de tiers internos a los slugs que maneja el checkout del Hub (Wompi).
   const WOMPI_PLAN_MAP = { pro_solo: 'pro', pro_team: 'proteam', pro_power: 'propower' };
@@ -43,9 +47,18 @@ export default function PlansLauncher({ variant = "header" }) {
   // Si Wompi falla no se cae a Mercado Pago: habría dos enlaces pagables.
   const wompiOn = wompiActivo(import.meta.env);
 
+  // Si entretanto entró otra cuenta en este navegador, no se le abre el pago de la anterior.
+  const esOtra = (user) => !!cuenta && !!user && user.id !== cuenta;
+  // Tampoco si la sesión se cerró. Sin usuario no se sabe si se cerró o falló la red:
+  // no se navega y se ofrece reintentar.
+  const exigirSesion = (user) => {
+    if (cuenta && !user) throw new Error('no pudimos comprobar tu sesión. Intenta de nuevo.');
+  };
+
   const subscribe = async (tier) => {
     setBusy(true);
     setReintento(null);
+    const sigue = tomarSesion();
 
     if (wompiOn) {
       try {
@@ -67,7 +80,7 @@ export default function PlansLauncher({ variant = "header" }) {
           }
           setBusy(false);
           toast(mp_viva === true
-            ? 'Ya tienes una suscripción por Mercado Pago. Primero cancélala desde tu plan (en Configuración) y luego vuelve a comprar.'
+            ? 'Ya tienes una suscripción por Mercado Pago. Primero cancélala desde tu plan: en la pantalla de tus proyectos (botón ↩ si estás en un tablero), toca «Ver o cancelar mi plan». Luego vuelve a comprar.'
             : 'No pudimos comprobar tus suscripciones, así que no abrimos el pago. Intenta de nuevo.', { type: 'error' });
           return;
         }
@@ -99,6 +112,8 @@ export default function PlansLauncher({ variant = "header" }) {
         // improbable en producción, ya que se necesita cuenta para llegar aquí),
         // el checkout del Hub pedirá el email al usuario directamente.
         const { data: userData } = await supabase.auth.getUser();
+        if (!sigue() || esOtra(userData?.user)) return;
+        exigirSesion(userData?.user);
         const email = userData?.user?.email || null;
 
         // Construir los query params. `ref` se omite si no hay código de afiliado
@@ -138,6 +153,11 @@ export default function PlansLauncher({ variant = "header" }) {
       const res = await fetch("/api/mp-subscribe", { method: "POST", headers, body: JSON.stringify({ tier, referral_code: getReferralCode() }) });
       const data = await res.json();
       if (!res.ok || !data.init_point) throw new Error(data.error || `HTTP ${res.status}`);
+      if (cuenta) {
+        const { data: userData } = await supabase.auth.getUser();
+        if (!sigue() || esOtra(userData?.user)) return;
+        exigirSesion(userData?.user);
+      }
       window.location.assign(data.init_point);
     } catch (err) {
       setBusy(false);

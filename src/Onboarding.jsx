@@ -10,6 +10,7 @@
 // - sin target: paso informativo, modal centrado.
 
 import AvisoLegal from "./features/legal/AvisoLegal";
+import { tomarSesion } from "./lib/sesion";
 import React, { useEffect, useState, useRef, useLayoutEffect } from "react";
 
 const ROLES = {
@@ -445,8 +446,9 @@ export default function Onboarding({ supabase, authUser, activeTab, setActiveTab
     if (!authUser?.id || !supabase) return;
     // El estado ya se pintó de forma optimista arriba. Si la escritura falla, el
     // avance del onboarding se pierde al recargar: al menos que quede la traza.
+    const sigue = tomarSesion();
     const { error } = await supabase.from("user_onboarding").upsert({ user_id: authUser.id, ...changes }, { onConflict: "user_id" });
-    if (error) {
+    if (error && sigue()) {
       if (error.code === "42703" && "completed_roles" in changes) {
         // Degradación elegante: la migración que agrega completed_roles
         // todavía no llegó a este entorno. Reintentamos sin esa columna para
@@ -624,6 +626,7 @@ function TourOverlay({ role, script, step, activeTab, setActiveTab, onNext, onBa
   useLayoutEffect(() => {
     if (!current?.target) return;
     let attempts = 0;
+    let espera;
     const tryFind = () => {
       const el = document.querySelector(current.target);
       if (el) {
@@ -636,7 +639,7 @@ function TourOverlay({ role, script, step, activeTab, setActiveTab, onNext, onBa
         return;
       }
       attempts += 1;
-      if (attempts < 10) setTimeout(tryFind, 80);
+      if (attempts < 10) espera = setTimeout(tryFind, 80);
     };
     tryFind();
 
@@ -650,6 +653,7 @@ function TourOverlay({ role, script, step, activeTab, setActiveTab, onNext, onBa
     window.addEventListener("scroll", onScrollOrResize, true);
     window.addEventListener("resize", onScrollOrResize);
     return () => {
+      clearTimeout(espera);
       window.removeEventListener("scroll", onScrollOrResize, true);
       window.removeEventListener("resize", onScrollOrResize);
     };

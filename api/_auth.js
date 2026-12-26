@@ -24,7 +24,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { jwtVerify, createRemoteJWKSet } from "jose";
-import { getSupabaseUrl } from "./_supabase.js";
+import { createSupabase, getSupabaseUrl } from "./_supabase.js";
 
 // ── JWKS (privado al módulo) ──────────────────────────────────────────────────
 // Cachea el RemoteJWKSet para no reconstruir la URL en cada verificación.
@@ -61,8 +61,34 @@ export const getBearerToken = (req) => {
 // Verifica el JWT contra la JWKS pública de Supabase (firma criptográfica).
 // No depende de auth.sessions; sobrevive logins múltiples y rotaciones de la
 // tabla de sesiones que rompen `auth.getUser(token)` server-side.
-// Lanza con .status 401 si el token es inválido o está expirado.
-export const getAuthenticatedUser = async (token) => {
+// Lanza con .status 401 si el token es inválido o está expirado, y 403 si falta
+// aceptar los textos legales vigentes. sinAceptacion: true solo para lo que debe
+// poder hacer quien no acepta (ver y cancelar su plan).
+export const getAuthenticatedUser = async (token, { sinAceptacion = false } = {}) => {
+  const user = await verificarToken(token);
+  if (!sinAceptacion) await exigirAceptacion(token);
+  return user;
+};
+
+// La versión vigente y quién aceptó los decide la base (migración 20261226120000).
+const exigirAceptacion = async (token) => {
+  const { data, error } = await createSupabase(token).rpc("mi_aceptacion_legal");
+  if (data?.aceptada === true) return;
+  // Código nuevo sin la migración: no se bloquea a nadie, pero queda dicho. Solo
+  // PGRST202 (la API no conoce la función); 42883 es que falta algo por dentro.
+  if (error?.code === "PGRST202") {
+    console.error("[aceptacion] falta la migración 20261226120000: no se exige la aceptación.");
+    return;
+  }
+  if (error || !data) console.error("[aceptacion] no se pudo consultar:", error?.message);
+  const err = error || !data
+    ? new Error("No pudimos comprobar tu aceptación de los términos. Intenta de nuevo en unos minutos.")
+    : new Error("Para seguir, recarga la página y acepta los términos y el tratamiento de datos vigentes.");
+  err.status = error || !data ? 503 : 403;
+  throw err;
+};
+
+const verificarToken = async (token) => {
   if (!token) {
     const err = new Error("Authorization bearer token is required");
     err.status = 401;

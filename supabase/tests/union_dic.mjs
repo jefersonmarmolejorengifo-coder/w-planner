@@ -19,12 +19,20 @@ let mp = {}, pagos = {}, creadas = 0;
 const llaves = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
 const parte = `${b64({ alg: 'ES256', kid: 'doble' })}.${b64({ sub: '00000000-0000-0000-0000-00000000000e', email: 'new@qa.test', aud: 'authenticated', iss: 'http://db.doble/auth/v1', exp: 4102444800 })}`;
 const SESION = `${parte}.${crypto.sign('sha256', Buffer.from(parte), { key: llaves.privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url')}`;
+// PostgREST solo conoce el secreto doble: la misma sesión (mismo usuario) se le presenta firmada con él.
+const cuerpoSesion = `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({ sub: '00000000-0000-0000-0000-00000000000e', role: 'authenticated', exp: 4102444800 })}`;
+const SESION_REST = `${cuerpoSesion}.${crypto.createHmac('sha256', JWT).update(cuerpoSesion).digest('base64url')}`;
+const comoRest = (o) => {
+  const headers = new Headers(o.headers);
+  if (headers.get('authorization') === `Bearer ${SESION}`) headers.set('authorization', `Bearer ${SESION_REST}`);
+  return { ...o, headers };
+};
 const real = globalThis.fetch;
 const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json' } });
 globalThis.fetch = async (url, o = {}) => {
   const u = String(url);
   if (u.startsWith('http://db.doble/auth/v1/')) return u.includes('jwks') ? json({ keys: [{ ...llaves.publicKey.export({ format: 'jwk' }), kid: 'doble', alg: 'ES256', use: 'sig' }] }) : json({ id: '00000000-0000-0000-0000-00000000000e', email: 'new@qa.test', aud: 'authenticated' });
-  if (u.startsWith('http://db.doble/rest/v1')) return real(u.replace('http://db.doble/rest/v1', REST), o);
+  if (u.startsWith('http://db.doble/rest/v1')) return real(u.replace('http://db.doble/rest/v1', REST), comoRest(o));
   if (u.startsWith(REST)) return real(u, o);
   if (u.includes('/authorized_payments/')) return json({}, 404);
   if (u.includes('/v1/payments/')) return json(pagos[u.split('/').pop()]);
@@ -118,6 +126,22 @@ async function linea(cortes, titulo) {
 
 let fallos = 0;
 const falla = (t) => { fallos++; salida(`  FALLA ${t}`); };
+
+// ── Aceptación legal (WP-04): sin ella mp-subscribe no hace nada; falsificarla por la API falla; luego se acepta por la RPC real ──
+{
+  const porApi = (ruta, metodo, body) => real(`${REST}/${ruta}`, { method: metodo, headers: { authorization: `Bearer ${SESION_REST}`, 'content-type': 'application/json' }, body: body && JSON.stringify(body) });
+  const sin = await pedir(mpSubscribe, { tier: 'pro_power' });
+  if (sin.statusCode !== 403 || creadas) falla(`aceptación: sin aceptar mp-subscribe dio ${sin.statusCode} y creó ${creadas}`);
+  const fila = { user_id: USER, correo: CORREO, documento: 'terminos', version: '2000-01-01', aceptado_en: '2000-01-01' };
+  for (const [metodo, ruta, body] of [['POST', 'aceptaciones_legales', fila], ['PATCH', `aceptaciones_legales?user_id=eq.${USER}`, { version: 'x' }], ['DELETE', `aceptaciones_legales?user_id=eq.${USER}`]]) {
+    const r = await porApi(ruta, metodo, body);
+    if (r.status !== 403) falla(`aceptación: ${metodo} por la API dio ${r.status}`);
+  }
+  const { version } = await (await porApi('rpc/mi_aceptacion_legal', 'POST', {})).json();
+  const ok = await (await porApi('rpc/aceptar_textos_legales', 'POST', { p_version_vista: version })).json();
+  if (ok.aceptada !== true) falla(`aceptación: no se pudo aceptar ${JSON.stringify(ok)}`);
+  else salida('== aceptación legal: 403 sin ella, API sin escritura, aceptada por la RPC ==');
+}
 
 // preparar() → { previos, avisos }: previos van en orden fijo; avisos, en todos los órdenes y repetidos.
 async function caso(titulo, nombres, preparar, { cortes = [0, 12, 32, 47], espera = null, exigirVisible = true } = {}) {

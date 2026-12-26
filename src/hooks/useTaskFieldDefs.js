@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { supabase } from "../supabaseClient";
 import { useToast } from "../ui/Toast";
+import { tomarSesion } from "../lib/sesion";
 
 // Estado + CRUD del esquema de campos personalizados por proyecto
 // (task_field_defs). Extraído del orquestador App (H-002, núcleo fase D).
@@ -19,6 +20,7 @@ export function useTaskFieldDefs(projectId) {
   const addTaskFieldDef = async (payload) => {
     if (!projectId) return { error: new Error('No project selected') };
     let key = String(payload.key || '').trim();
+    const sigue = tomarSesion();
     // Resolve collisions against ALL keys ever used in this project,
     // including soft-deleted ones, to avoid mixing archived historical values
     // (stored in tasks.custom_fields[key]) with new ones under the same key.
@@ -35,6 +37,7 @@ export function useTaskFieldDefs(projectId) {
         key = `${base}_${n}`;
       }
     }
+    if (!sigue()) return { error: new Error('La sesión cambió') };
     const insertPayload = {
       project_id: projectId,
       key,

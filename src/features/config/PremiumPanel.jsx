@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { supabase } from "../../supabaseClient";
 import { getAuthJsonHeaders } from "../../lib/authHeaders";
 import { useConfirm } from "../../ui/ConfirmDialog";
@@ -111,7 +111,8 @@ const consultarVivas = async () => {
 // Dos cards: (1) estado de suscripción del usuario actual + botón upgrade,
 // y (2) toggle "Activar IA en este proyecto" si el usuario es owner. El
 // toggle llama a la RPC set_project_ia_enabled que valida capacidad del tier.
-// Extraído del monolito (H-002).
+// Extraído del monolito (H-002). Sin projectId muestra solo la suscripción (AceptacionScreen y
+// ProjectLandingScreen).
 export default function PremiumPanel({ projectId }) {
   const confirm = useConfirm();
   const [plan, setPlan] = useState(null); // fila propia de users_premium
@@ -127,6 +128,14 @@ export default function PremiumPanel({ projectId }) {
   const [portalErr, setPortalErr] = useState("");
   const [faltaHub, setFaltaHub] = useState(false);
   const [vivas, setVivas] = useState({}); // mp_viva / hub_viva del servidor
+  const [filaIlegible, setFilaIlegible] = useState(false); // no se pudo leer users_premium
+  // Si la cuenta cambió a mitad (App se monta de nuevo), no se abre su panel ni se cancela
+  // con la sesión de quien entró.
+  const montadoRef = useRef(false);
+  useEffect(() => {
+    montadoRef.current = true;
+    return () => { montadoRef.current = false; };
+  }, []);
 
   // Abre el panel central de Soft a Tu Medida (Hub) con un link firmado. La
   // firma la hace el servidor (/api/subscription-portal) con el email del JWT;
@@ -138,6 +147,7 @@ export default function PremiumPanel({ projectId }) {
       const headers = await getAuthJsonHeaders();
       const res = await fetch("/api/subscription-portal", { headers });
       const data = await res.json().catch(() => ({}));
+      if (!montadoRef.current) return;
       if (!res.ok || !data.url) {
         throw new Error(data.error || "No pudimos abrir el panel de gestión.");
       }
@@ -156,7 +166,7 @@ export default function PremiumPanel({ projectId }) {
       "Cancelaremos tu suscripción en Mercado Pago. Conservas tu plan hasta el final del periodo que ya pagaste.",
       { title: "Cancelar mi plan", confirmText: "Sí, cancelar", cancelText: "Volver", danger: true },
     );
-    if (!seguro) return;
+    if (!seguro || !montadoRef.current) return;
     setPortalBusy(true);
     setPortalErr("");
     setPortalMsg("");
@@ -179,15 +189,16 @@ export default function PremiumPanel({ projectId }) {
   const load = async () => {
     const { data: { user } } = await supabase.auth.getUser();
     setAuthUser(user);
-    if (!user || !projectId) { setLoading(false); return; }
+    if (!user) { setLoading(false); return; }
 
-    const [{ data: cap }, { data: proj }, { data: fila }, suscripciones] = await Promise.all([
+    const [{ data: cap }, { data: proj }, { data: fila, error: filaError }, suscripciones] = await Promise.all([
       supabase.rpc("user_ia_capacity").single(),
-      supabase.from("projects").select("id, owner_id, name, ia_enabled").eq("id", projectId).maybeSingle(),
+      projectId ? supabase.from("projects").select("id, owner_id, name, ia_enabled").eq("id", projectId).maybeSingle() : {},
       supabase.from("users_premium").select("tier, status, current_period_end, last_payment_at, mp_preapproval_id, metadata").eq("user_id", user.id).maybeSingle(),
       consultarVivas(),
     ]);
     setVivas(suscripciones || {});
+    setFilaIlegible(!!filaError);
     setPlan(planDelCliente(fila, cap?.tier !== "free" && cap?.status === "active" ? cap.tier : null) || null);
     // El primer pago de una autorización se espera 24 horas.
     setPagoEnCamino(Date.now() - Date.parse(fila?.metadata?.mp_pendiente?.autorizado_en ?? "") < DIA_MS);
@@ -225,20 +236,21 @@ export default function PremiumPanel({ projectId }) {
   if (loading) {
     return <div style={{ padding: 12, color: "#888", fontSize: 13 }}>Cargando estado premium…</div>;
   }
-  if (!capacity) {
-    return (
-      <div style={{ background: "#fff8e0", border: "1px solid #f0c060", padding: 14, borderRadius: 10, fontSize: 13 }}>
-        ⚠️ Aplica la migración 016 para activar el sistema premium.
-      </div>
-    );
-  }
+  const reintentar = async () => {
+    setBusy(true);
+    await load();
+    setBusy(false);
+  };
 
-  const isOwner = project?.owner_id === authUser?.id;
-  const tier = capacity.tier;
-  const status = capacity.status;
-  const isPaid = tier !== "free" && status === "active";
-  const porMercadoPago = !!plan?.mp_preapproval_id
-    && plan.metadata?.provider !== "wompi-hub" && plan.metadata?.grant !== "comp";
+  // Sin capacity no se sabe qué plan hay, pero cancelar sigue siendo posible.
+  const isOwner = !!project && project.owner_id === authUser?.id;
+  const tier = capacity?.tier;
+  const status = capacity?.status;
+  const isPaid = !!capacity && tier !== "free" && status === "active";
+  // Sin la fila, por dónde paga solo lo dice el servidor.
+  const porMercadoPago = filaIlegible ? vivas.mp_viva === true && vivas.hub_viva === false
+    : !!plan?.mp_preapproval_id && plan.metadata?.provider !== "wompi-hub" && plan.metadata?.grant !== "comp";
+  const porHub = isPaid && !porMercadoPago && !(filaIlegible && vivas.hub_viva === false);
   const pendientesMp = suscripcionesPendientes(plan);
   // Una suscripción de Mercado Pago debajo de un plan de otra vía sigue cobrando.
   const mpDebajo = !!plan?.mp_preapproval_id && !porMercadoPago
@@ -255,8 +267,12 @@ export default function PremiumPanel({ projectId }) {
     : esDelHub && !isPaid && plan.metadata.baja !== "cancelacion");
   // Lo que puede cobrar además del plan que se muestra (o sin ningún plan vigente).
   const otroMp = mpViva && !pendientesMp.length
-    && !(isPaid && porMercadoPago && plan.metadata?.baja !== "cancelacion");
-  const otroHub = hubViva && !(isPaid && !porMercadoPago);
+    && !(isPaid && porMercadoPago && plan?.metadata?.baja !== "cancelacion");
+  const otroHub = hubViva && !porHub;
+  // Sin plan (o sin su fila) ni respuesta del servidor no se afirma nada, pero el botón queda.
+  const mpSinSaber = (!capacity || filaIlegible) && vivas.mp_viva == null;
+  const hubSinSaber = (!capacity || filaIlegible) && vivas.hub_viva == null;
+  const sinSaber = mpSinSaber || hubSinSaber;
   const avisoBaja = avisoDeBaja(plan, otroMp || otroHub || pendientesMp.length > 0);
   const tienes = isPaid ? "Además tienes" : "Tienes";
   const estiloBoton = {
@@ -277,6 +293,17 @@ export default function PremiumPanel({ projectId }) {
         border: isPaid ? "none" : "1px solid #f0e8d6",
         boxShadow: isPaid ? "0 8px 24px rgba(84,44,156,0.25)" : "0 2px 8px rgba(0,0,0,0.05)",
       }}>
+        {!capacity ? (
+          <div style={{ fontSize: 13 }}>
+            <p role="alert" style={{ margin: "0 0 10px" }}>
+              No pudimos consultar tu plan. Intenta de nuevo en un momento.
+              {(mpViva || otroHub || sinSaber) && " Si tienes una suscripción, puedes cancelarla desde aquí."}
+            </p>
+            <button type="button" onClick={reintentar} disabled={busy || portalBusy} style={estiloBoton}>
+              {busy ? "Consultando…" : "Reintentar"}
+            </button>
+          </div>
+        ) : (
         <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10 }}>
           <div style={{ fontSize: 22 }}>{isPaid ? "💎" : "🆓"}</div>
           <div style={{ flex: 1 }}>
@@ -286,6 +313,7 @@ export default function PremiumPanel({ projectId }) {
             </div>
           </div>
         </div>
+        )}
 
         {pagoEnCamino && (
           <div role="status" style={{ fontSize: 13, marginTop: 12 }}>
@@ -293,19 +321,24 @@ export default function PremiumPanel({ projectId }) {
           </div>
         )}
 
-        {!isPaid && !pagoEnCamino && (
+        {capacity && !isPaid && !pagoEnCamino && projectId && (
           <div style={{ fontSize: 13, color: "#666", marginTop: 12 }}>
             Activa un plan Pro para habilitar la IA en tus tableros. Usa el botón <b>✨ Planes</b> en la barra superior para ver y elegir tu plan.
           </div>
         )}
 
-        {(isPaid || mpViva || otroHub || portalMsg || portalErr) && (
+        {(isPaid || mpViva || otroHub || portalMsg || portalErr || sinSaber) && (
           <div style={{ marginTop: 12 }}>
-            {isPaid && (
+            {capacity && sinSaber && (
+              <div role="status" style={{ fontSize: 12, marginBottom: 10 }}>
+                No pudimos comprobar por dónde pagas. Si tienes una suscripción, puedes cancelarla desde aquí.
+              </div>
+            )}
+            {isPaid && !sinSaber && (
               <div style={{ fontSize: 12, opacity: 0.9, marginBottom: 10 }}>
-                {avisoBaja || (porMercadoPago
-                  ? "Suscripción activa. La pagas por Mercado Pago."
-                  : "Suscripción activa. Gestiona o cancela tu plan desde el panel de Soft a Tu Medida.")}
+                {avisoBaja || (porMercadoPago ? "Suscripción activa. La pagas por Mercado Pago."
+                  : porHub ? "Suscripción activa. Gestiona o cancela tu plan desde el panel de Soft a Tu Medida."
+                    : "Tu plan está activo.")}
               </div>
             )}
             {pendientesMp.length > 0 && (
@@ -329,12 +362,12 @@ export default function PremiumPanel({ projectId }) {
             )}
             {portalMsg && <div role="status" style={{ fontSize: 12, marginBottom: 8 }}>{portalMsg}</div>}
             <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-              {mpViva && (
+              {(mpViva || mpSinSaber) && (
                 <button type="button" onClick={cancelarMercadoPago} disabled={portalBusy} style={estiloBoton}>
                   {portalBusy ? "Cancelando…" : isPaid && !porMercadoPago ? "Cancelar la de Mercado Pago" : "Cancelar mi plan"}
                 </button>
               )}
-              {((isPaid && !porMercadoPago) || faltaHub || otroHub) && (
+              {(porHub || faltaHub || otroHub || hubSinSaber) && (
                 <button type="button" onClick={abrirPortal} disabled={portalBusy} style={estiloBoton}>
                   {portalBusy ? "Abriendo…" : "Gestionar o cancelar mi plan"}
                   {!portalBusy && <span aria-hidden="true">↗</span>}
@@ -349,7 +382,7 @@ export default function PremiumPanel({ projectId }) {
       </div>
 
       {/* Card 2: Toggle IA en este proyecto (solo owner) */}
-      {isOwner && (
+      {capacity && isOwner && (
         <div style={{ background: "#fff", borderRadius: 14, padding: 18, boxShadow: "0 2px 8px rgba(0,0,0,0.05)", border: "1px solid #e8e0f4" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
             <div style={{ fontSize: 22 }}>🤖</div>

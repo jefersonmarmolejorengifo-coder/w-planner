@@ -4,6 +4,7 @@ import { useDialog } from "../../useDialog";
 import { STATUS_COLORS, STATUS_LIGHT, ESTADOS, DEFAULT_TASK_TYPES } from "../../constants";
 import { calcAporte } from "../../lib/aporte";
 import { buildSuperLinkRows } from "../../lib/superTaskLinks";
+import { tomarSesion } from "../../lib/sesion";
 import { getColombiaNow } from "../../lib/format";
 import { readCustomFieldValue } from "../../lib/customFields";
 import { buildKrTitleMap, resolveKrTitle } from "../../lib/krTitle";
@@ -358,6 +359,7 @@ export default function BoardTab({ tasks, createTask, updateTask, deleteTask, pa
       // ocurre si la escritura confirmó éxito — si falla, el modal sigue
       // abierto con los datos intactos para reintentar.
       if (modal === "new") {
+        const sigue = tomarSesion();
         // Reservar el id atómicamente recién ahora (lock-free vía SEQUENCE, H-014).
         let id = form.id;
         if (id == null) {
@@ -379,6 +381,7 @@ export default function BoardTab({ tasks, createTask, updateTask, deleteTask, pa
             return false;
           }
         }
+        if (!sigue()) return false;
         const activeDimensions = Array.isArray(dimensions) && dimensions.length ? dimensions : weights;
         const newTask = { ...form, id, aporteSnapshot: parseFloat(calcAporte(form, activeDimensions).toFixed(1)) };
         const created = await createTask(newTask);
@@ -387,7 +390,7 @@ export default function BoardTab({ tasks, createTask, updateTask, deleteTask, pa
         // La tarea ya existe: recién ahora se puede insertar en task_super_links
         // (FK a tasks) lo que la persona marcó mientras el formulario era nuevo.
         const rows = buildSuperLinkRows(id, pendingSuperLinks);
-        if (rows.length > 0) {
+        if (rows.length > 0 && sigue()) {
           const { error: linkErr } = await supabase.from('task_super_links').insert(rows);
           if (linkErr) {
             // La tarea recién creada NO se pierde: solo avisamos que sus

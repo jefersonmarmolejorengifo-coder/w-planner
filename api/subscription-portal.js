@@ -148,7 +148,8 @@ export default async function handler(req, res) {
   }
 
   try {
-    const user = await getAuthenticatedUser(getBearerToken(req));
+    // Quien no acepta los textos vigentes igual puede ver y cancelar su plan.
+    const user = await getAuthenticatedUser(getBearerToken(req), { sinAceptacion: true });
     if (req.method === "POST") return await cancelarEnMercadoPago(user, res);
     if (!user.email) {
       return res.status(400).json({ error: "Tu cuenta no tiene un email asociado." });

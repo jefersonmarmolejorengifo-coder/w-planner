@@ -6,8 +6,17 @@
 //     502 { error, faltan }                 alguna de Mercado Pago no se pudo cancelar
 //   Las suscripciones salen de la fila del usuario, nunca del cuerpo.
 //
+// POST con { no_acepto: true }  → quien no acepta los textos: cancela lo que se renueve,
+//   en el Hub y en Mercado Pago. Conserva lo pagado; no se devuelve dinero.
+//     200 { ok, cancelado: true, hasta }    comprobado: nada puede volver a cobrar
+//     502 / 503 { error }                   sin confirmar, o no se pudo leer el plan
+//
+// GET /api/subscription-portal?plan=1  → { hasta, renueva, cancelable } (ver periodoPagado)
+//
 // GET /api/subscription-portal
 //   200 { url, mp_viva, hub_viva }     503 { error, mp_viva, hub_viva } sin panel del Hub
+//   403 { error, … }  plan vigente del Hub y textos sin aceptar: se cancela con «No acepto»
+//   falta_aceptar     solo aparece si hay que aceptar antes de comprar (null: sin comprobar)
 //
 // mp_viva / hub_viva: ¿tiene la cuenta que consulta una suscripción que pueda volver a
 // cobrarle por Mercado Pago / por el Hub? true, false o null si no se pudo comprobar.
@@ -32,8 +41,9 @@ import {
   getAuthenticatedUser,
   getBearerToken,
   handleApiError,
+  periodoPagado,
 } from "./_auth.js";
-import { construirUrlPortalHub } from "./_hub-portal.js";
+import { cancelarEnHub, construirUrlPortalHub } from "./_hub-portal.js";
 import {
   aplicarPreapproval,
   cancelarPreapproval,
@@ -129,6 +139,86 @@ async function cancelarEnMercadoPago(user, res) {
   });
 }
 
+// Solo se dice "cancelado" si al volver a leer no queda nada que pueda cobrar.
+async function noAceptar(req, user, res) {
+  // Pudo aceptar en otra pestaña: entonces no se cancela nada.
+  const falta = await faltaAceptar(req);
+  if (falta !== true) {
+    return res.status(falta === false ? 409 : 503).json({ error: falta === false
+      ? "Ya aceptaste los textos, así que NO se canceló nada. Recarga la página."
+      : "No pudimos comprobar tu aceptación, así que NO se canceló nada. Intenta de nuevo en unos minutos." });
+  }
+  const admin = createAdminClient();
+  let plan;
+  try {
+    plan = await periodoPagado(admin, user.id);
+  } catch (e) {
+    console.error("[subscription-portal] no se pudo leer el plan:", e?.message);
+    return res.status(503).json({ error: "No pudimos consultar tu plan, así que NO se canceló nada. Intenta de nuevo en unos minutos." });
+  }
+  if (!plan.cancelable) return res.status(200).json({ ok: true, cancelado: true, hasta: plan.hasta });
+  await enforceRateLimit(admin, { key: `no-acepta:${user.id}`, max: 5, windowSeconds: 600 });
+
+  let errorMp = null;
+  try {
+    if (await hubSigueVivo(admin, user.id, await leerPlan(admin, user.id), { enPausa: true })) {
+      // Lo mismo que hará el aviso del Hub, y con su mismo id: cuando llegue no se repite.
+      const bajas = (await cancelarEnHub(user.email)).map((id) => ({
+        user_id: user.id, evento_id: `subcancel:${id}`, tipo: "cancelacion", suscripcion_id: id,
+        fecha: new Date().toISOString(), datos: { motivo: "no_acepta_textos" },
+      }));
+      if (bajas.length) {
+        const { error } = await admin.from("hub_suscripcion_hechos")
+          .upsert(bajas, { onConflict: "user_id,evento_id", ignoreDuplicates: true });
+        if (error) throw new Error(`anotar la baja: ${error.message}`);
+      }
+    }
+  } catch (e) {
+    console.error("[subscription-portal] no acepta: el Hub no confirmó la baja:", e?.message);
+  }
+  try {
+    if (mpSigueVivo(await leerPlan(admin, user.id))) {
+      const r = await cancelarEnMercadoPago(user, { status: (status) => ({ json: (cuerpo) => ({ status, ...cuerpo }) }) });
+      if (r.status !== 200) errorMp = r.error;
+    }
+    plan = await periodoPagado(admin, user.id);
+    if (!errorMp && !plan.cancelable) return res.status(200).json({ ok: true, cancelado: true, hasta: plan.hasta });
+  } catch (e) {
+    console.error("[subscription-portal] no acepta: sin confirmar:", e?.message);
+  }
+  return res.status(502).json({
+    error: errorMp ?? "No pudimos confirmar la cancelación: cuenta con que tu plan NO está cancelado y se puede volver a cobrar. "
+      + `Inténtalo de nuevo en unos minutos o escríbenos a ${PLAN_CONTACT_EMAIL}.`,
+  });
+}
+
+// ¿Falta aceptar los textos? true, false o null si no se pudo comprobar.
+async function faltaAceptar(req) {
+  try {
+    await getAuthenticatedUser(getBearerToken(req), { paraComprar: true });
+    return false;
+  } catch (e) {
+    return e?.status === 403 ? true : null;
+  }
+}
+
+// Comprar exige aceptar, también en pausa o en mora. En el panel del Hub se puede pagar o cambiar
+// de plan: quien no aceptó cancela su plan vigente con «No acepto» (`cerrado`). En mora, en pausa
+// o sin poder leerlo, el panel sigue abierto para cancelar.
+async function sinPermiso(req, user, { mp_viva, hub_viva }) {
+  // Sin saber qué suscripciones hay, la app no abre ningún pago.
+  if (mp_viva === null && hub_viva === null) return {};
+  const admin = createAdminClient();
+  const fila = hub_viva ? await leerPlan(admin, user.id).catch(() => undefined) : undefined;
+  // Sin fila no hay plan con el que entrar sin aceptar: la pantalla de los textos impide comprar.
+  if (fila === null) return {};
+  const falta = await faltaAceptar(req);
+  if (falta === false) return {};
+  const plan = falta && fila ? await periodoPagado(admin, user.id).catch(() => null) : null;
+  const vigenteEnHub = !!plan?.hasta && await hubSigueVivo(admin, user.id, fila).catch(() => false);
+  return { falta_aceptar: falta, cerrado: vigenteEnHub };
+}
+
 async function suscripcionesVivas(userId) {
   try {
     const admin = createAdminClient();
@@ -150,18 +240,25 @@ export default async function handler(req, res) {
   try {
     // Quien no acepta los textos vigentes igual puede ver y cancelar su plan.
     const user = await getAuthenticatedUser(getBearerToken(req), { sinAceptacion: true });
-    if (req.method === "POST") return await cancelarEnMercadoPago(user, res);
+    if (req.method === "POST") {
+      return req.body?.no_acepto === true ? await noAceptar(req, user, res) : await cancelarEnMercadoPago(user, res);
+    }
+    if (req.query?.plan === "1") return res.status(200).json(await periodoPagado(createAdminClient(), user.id));
     if (!user.email) {
       return res.status(400).json({ error: "Tu cuenta no tiene un email asociado." });
     }
 
     const vivas = await suscripcionesVivas(user.id);
+    const { cerrado, ...falta } = await sinPermiso(req, user, vivas);
+    if (cerrado) {
+      return res.status(403).json({ error: "Primero acepta los textos vigentes, o toca «No acepto» en la pantalla de los textos para cancelar tu plan.", ...vivas, ...falta });
+    }
     const url = construirUrlPortalHub(user.email);
     if (!url) {
       return res.status(503).json({ error: "El panel de gestión no está disponible ahora.", ...vivas });
     }
 
-    return res.status(200).json({ url, ...vivas });
+    return res.status(200).json({ url, ...vivas, ...falta });
   } catch (err) {
     return handleApiError(err, res);
   }

@@ -43,6 +43,8 @@ const { default: App } = await import('../ProductivityPlus.jsx');
 const { ToastProvider } = await import('../ui/Toast.jsx');
 const { ConfirmProvider } = await import('../ui/ConfirmDialog.jsx');
 const { default: PremiumPanel } = await import('../features/config/PremiumPanel.jsx');
+// El tablero es un import diferido de la app: en frío, la primera prueba no cabía en la espera de 1 s.
+await import('../features/board/BoardTab');
 
 const montar = () => render(<ToastProvider><ConfirmProvider><App /></ConfirmProvider></ToastProvider>);
 const si = (extra = {}) => ({ data: { aceptada: true, version: '2026-07-18', ruta: '/anterior', ...extra }, error: null });
@@ -78,7 +80,7 @@ const cargas = () => h.tablas.filter((t) => t === 'tasks').length;
 
 it.each(['TOKEN_REFRESHED', 'SIGNED_IN', 'USER_UPDATED'])('F-9 %s con B sin salida previa', async (ev) => {
   conTablero(); montar();
-  await waitFor(() => expect(txt()).toContain('TAREA-A'));
+  await waitFor(() => expect(txt()).toContain('TAREA-A'), { timeout: 4000 }); // carga en frío
   h.usuario = U('B'); act(() => h.emitir(ev));
   await waitFor(() => expect(titulo()).not.toBeNull()); await pausa();
   expect(txt()).not.toContain('TAREA-A'); expect(txt()).not.toContain('TABLERO-A'); expect(txt()).not.toContain('Persona A');

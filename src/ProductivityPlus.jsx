@@ -8,7 +8,7 @@ import { supabase } from './supabaseClient';
 import { STATUS_COLORS, STATUS_LIGHT, ESTADOS, DEFAULT_TASK_TYPES } from './constants';
 import { CustomFieldsRenderer } from './lib/CustomFieldsRenderer';
 import { joinProjectByCode } from './lib/joinProject';
-import { leerAceptacion } from './lib/aceptacion';
+import { conservaLoPagado, fechaPagada, leerAceptacion, leerPlanPagado } from './lib/aceptacion';
 import { terminarSesion, tomarSesion } from './lib/sesion';
 
 // Pantallas extraídas a src/screens/ (refactor H-002 fase E).
@@ -390,6 +390,8 @@ function AppDeSesion({ usuario }) {
   // Sesión iniciada sin la aceptación vigente (o sin poder leerla): { textos, seguir }.
   // Mientras tanto authUser sigue en null y nada de la app se carga ni escribe.
   const [porAceptar, setPorAceptar] = useState(null);
+  // Entró sin aceptar porque ya no renueva y le quedan días pagados: { hasta, aceptar }.
+  const [sinAceptar, setSinAceptar] = useState(null);
   const [activeUser, setActiveUser] = useState(null);
   const [showProjectLanding, setShowProjectLanding] = useState(false);
   // Invitación por enlace que no se pudo aceptar: { code, error }. Se le pasa a
@@ -467,12 +469,21 @@ function AppDeSesion({ usuario }) {
       // 1. Antes que nada (también que unirse por ?join): los textos legales vigentes.
       const textos = await leerAceptacion();
       if (!vigente()) return;
+      let exento = null;
       if (!textos?.aceptada) {
-        setPorAceptar({ textos, seguir: () => routeAfterAuth(user) });
-        setShowAuth(false); setShowIntro(false); setLoading(false);
-        return;
+        // Sin saber qué falta por aceptar no se abre nada: se ofrece reintentar.
+        const plan = textos ? await leerPlanPagado() : null;
+        if (!vigente()) return;
+        const pantalla = { textos, plan, seguir: () => routeAfterAuth(user) };
+        if (!conservaLoPagado(plan)) {
+          setPorAceptar(pantalla); setSinAceptar(null);
+          setShowAuth(false); setShowIntro(false); setLoading(false);
+          return;
+        }
+        exento = { hasta: plan.hasta, aceptar: () => setPorAceptar(pantalla) };
       }
       setPorAceptar(null);
+      setSinAceptar(exento);
       setAuthUser(user);
       setShowAuth(false); setShowIntro(false);
 
@@ -716,7 +727,14 @@ function AppDeSesion({ usuario }) {
       {!loading && !showIntro && showAuth && (
         <AuthScreen />
       )}
-      {porAceptar && <AceptacionScreen textos={porAceptar.textos} onSeguir={porAceptar.seguir} />}
+      {sinAceptar && !porAceptar && !loading && (
+        // Debajo del aviso de cambio legal (900), que se cierra; esta barra se queda.
+        <div role="status" style={{ position: "fixed", left: 12, right: 12, bottom: 12, margin: "0 auto", maxWidth: 560, zIndex: 899, display: "flex", flexWrap: "wrap", alignItems: "center", gap: "4px 12px", padding: "8px 14px", borderRadius: 12, background: "#1a1a2e", color: "#fff", fontSize: 13, lineHeight: 1.5, boxShadow: "0 8px 24px rgba(0,0,0,0.35)" }}>
+          <span style={{ flex: "1 1 220px" }}>Tu plan no se renueva: puedes usarlo hasta el {fechaPagada(sinAceptar.hasta)}. Para volver a comprar, acepta los textos vigentes.</span>
+          <button type="button" onClick={sinAceptar.aceptar} style={{ minHeight: 44, padding: "0 12px", border: "1px solid rgba(255,255,255,0.4)", borderRadius: 8, background: "transparent", color: "#fff", fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>Leer y aceptar</button>
+        </div>
+      )}
+      {porAceptar && <AceptacionScreen textos={porAceptar.textos} plan={porAceptar.plan} onSeguir={porAceptar.seguir} />}
       {/* Conflict modal — user is already active, offer to take over or pick another */}
       {conflictUser && (
         <div style={{

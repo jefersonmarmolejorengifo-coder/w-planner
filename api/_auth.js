@@ -20,11 +20,11 @@
 //   _auth.js       → getBearerToken, getAuthenticatedUser, assertProjectAccess,
 //                    enforceRateLimit, assertProjectCanUseIa, secretoValido,
 //                    finDiaColombia, finPeriodoPagado, finPagado,
-//                    planVivo
+//                    planVivo, hubSigueVivo, intentosDe, mpSigueVivo, periodoPagado
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { jwtVerify, createRemoteJWKSet } from "jose";
-import { createSupabase, getSupabaseUrl } from "./_supabase.js";
+import { createAdminClient, createSupabase, getSupabaseUrl } from "./_supabase.js";
 
 // ── JWKS (privado al módulo) ──────────────────────────────────────────────────
 // Cachea el RemoteJWKSet para no reconstruir la URL en cada verificación.
@@ -63,15 +63,17 @@ export const getBearerToken = (req) => {
 // tabla de sesiones que rompen `auth.getUser(token)` server-side.
 // Lanza con .status 401 si el token es inválido o está expirado, y 403 si falta
 // aceptar los textos legales vigentes. sinAceptacion: true solo para lo que debe
-// poder hacer quien no acepta (ver y cancelar su plan).
-export const getAuthenticatedUser = async (token, { sinAceptacion = false } = {}) => {
+// poder hacer quien no acepta (ver y cancelar su plan). paraComprar: true exige la
+// aceptación siempre; sin él, quien no aceptó y ya no renueva usa lo que pagó hasta
+// su último día.
+export const getAuthenticatedUser = async (token, { sinAceptacion = false, paraComprar = false } = {}) => {
   const user = await verificarToken(token);
-  if (!sinAceptacion) await exigirAceptacion(token);
+  if (!sinAceptacion) await exigirAceptacion(token, paraComprar ? null : user.id);
   return user;
 };
 
 // La versión vigente y quién aceptó los decide la base (migración 20261226120000).
-const exigirAceptacion = async (token) => {
+const exigirAceptacion = async (token, usuarioConPlan) => {
   const { data, error } = await createSupabase(token).rpc("mi_aceptacion_legal");
   if (data?.aceptada === true) return;
   // Código nuevo sin la migración: no se bloquea a nadie, pero queda dicho. Solo
@@ -81,11 +83,22 @@ const exigirAceptacion = async (token) => {
     return;
   }
   if (error || !data) console.error("[aceptacion] no se pudo consultar:", error?.message);
+  else if (usuarioConPlan && await conservaLoPagado(usuarioConPlan)) return;
   const err = error || !data
     ? new Error("No pudimos comprobar tu aceptación de los términos. Intenta de nuevo en unos minutos.")
     : new Error("Para seguir, recarga la página y acepta los términos y el tratamiento de datos vigentes.");
   err.status = error || !data ? 503 : 403;
   throw err;
+};
+
+const conservaLoPagado = async (userId) => {
+  try {
+    const { hasta, renueva } = await periodoPagado(createAdminClient(), userId);
+    return !!hasta && !renueva;
+  } catch (e) {
+    console.error("[aceptacion] no se pudo consultar el plan:", e?.message);
+    throw Object.assign(new Error("No pudimos comprobar tu plan. Intenta de nuevo en unos minutos."), { status: 503 });
+  }
 };
 
 const verificarToken = async (token) => {
@@ -276,6 +289,82 @@ export const planVivo = (fila, ahora = Date.now()) => {
   if (fila.status !== "active") return false;
   return fila.metadata?.grant === "comp" || !fila.current_period_end || fin.getTime() + 7 * 86_400_000 > ahora;
 };
+
+// ── ¿Qué puede volver a cobrar? ───────────────────────────────────────────────
+
+/**
+ * ¿Hay una suscripción del Hub que pueda volver a cobrar? Desde aquí no se cancela.
+ * Con `enPausa` cuenta también la pausada con días pagados: no está cancelada.
+ */
+export async function hubSigueVivo(admin, userId, fila, { enPausa = false } = {}) {
+  if (fila?.metadata?.provider === "wompi-hub" && fila.status === "active" && planVivo(fila)
+      && fila.metadata.grant !== "comp") return true;
+  // Vencida, devuelta, debajo de un plan de Mercado Pago o junto a otra cancelada: lo
+  // dicen los avisos guardados. Sin constancia de la baja, sigue viva.
+  const { data, error } = await admin.rpc("hub_sigue_vivo", { p_user_id: userId, p_en_pausa: enPausa });
+  if (error) throw new Error(`leer la suscripción del Hub: ${error.message}`);
+  return data === true;
+}
+
+export const intentosDe = (m) => {
+  const lista = m?.mp_intentos || [];
+  const p = m?.mp_pendiente;
+  return p?.id && !lista.some((i) => i.id === p.id) ? [...lista, p] : lista;
+};
+
+/**
+ * ¿Hay una suscripción de MP que pueda volver a cobrar? Según la fila, sin preguntar a
+ * MP: ante la duda, sí. Un pago abierto que nunca se autorizó no cuenta.
+ */
+export function mpSigueVivo(fila) {
+  const m = fila?.metadata || {};
+  const actual = fila?.mp_preapproval_id;
+  if (Object.values(m.mp_retiradas || {}).some((estado) => estado !== "cancelada")) return true;
+  const intentos = intentosDe(m);
+  if (intentos.some((i) => !i.cancelado && (i.autorizado_en || i.rechazado_en))) return true;
+  if (!actual || m.mp_retiradas?.[actual] || intentos.some((i) => i.id === actual)) return false;
+  const plan = m.provider !== "wompi-hub" ? fila
+    : m.mp_debajo?.mp_preapproval_id === actual ? m.mp_debajo : null;
+  if (!plan) return true;
+  // Sin `baja` anotada, 'cancelled' es una baja de la versión anterior.
+  return plan.status !== "pending" && plan.metadata?.baja !== "cancelacion"
+    && !(plan.status === "cancelled" && !plan.metadata?.baja);
+}
+
+/**
+ * Lo que `userId` tiene pagado. Lanza si no se pudo leer: nadie debe suponerlo.
+ *   hasta       último instante pagado (ISO), o null si no queda un periodo vigente. Una
+ *               cortesía, la mora y un periodo devuelto no cuentan
+ *   renueva     algo puede volver a cobrarse solo. En pausa, no
+ *   cancelable  queda algo que cancelar, también si está en pausa
+ */
+export async function periodoPagado(admin, userId) {
+  if (!admin) throw new Error("falta la clave service_role");
+  const { data: fila, error } = await admin.from("users_premium")
+    .select("tier, status, current_period_end, last_payment_at, mp_preapproval_id, metadata")
+    .eq("user_id", userId).maybeSingle();
+  if (error) throw new Error(`leer users_premium: ${error.message}`);
+  if (!fila) return { hasta: null, renueva: false, cancelable: false };
+
+  const m = fila.metadata || {};
+  const planes = [fila];
+  if (m.hub_debajo) planes.push({ ...m.hub_debajo, metadata: { provider: "wompi-hub" } });
+  for (let d = m.mp_debajo; d; d = d.metadata?.mp_debajo) planes.push(d);
+  const fines = planes
+    .filter((p) => p.tier && p.tier !== "free" && ["active", "cancelled"].includes(p.status) && p.metadata?.grant !== "comp")
+    .map((p) => finPagado(p)?.getTime()).filter((fin) => fin > Date.now());
+
+  // Una pausa en Mercado Pago no cobra hasta que la persona la reactive.
+  const sinPausa = (p) => (p?.metadata?.baja === "pausa" ? { ...p, metadata: { ...p.metadata, baja: "cancelacion" } } : p);
+  const enPausa = sinPausa(fila);
+  const cobraMp = mpSigueVivo({ ...enPausa, metadata: { ...enPausa.metadata, mp_debajo: sinPausa(m.mp_debajo) } });
+  const cobraHub = await hubSigueVivo(admin, userId, fila);
+  return {
+    hasta: fines.length ? new Date(Math.max(...fines) - 1000).toISOString() : null,
+    renueva: cobraMp || cobraHub,
+    cancelable: cobraHub || mpSigueVivo(fila) || await hubSigueVivo(admin, userId, fila, { enPausa: true }),
+  };
+}
 
 // ── Billing / IA (H-006) ──────────────────────────────────────────────────────
 // Verifica si el proyecto tiene IA habilitada Y su owner tiene premium activo.

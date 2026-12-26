@@ -53,7 +53,7 @@ export default async function handler(req, res) {
     }
 
     const token = getBearerToken(req);
-    const user = await getAuthenticatedUser(token);
+    const user = await getAuthenticatedUser(token, { paraComprar: true });
 
     const mpToken = ensure(process.env.MP_ACCESS_TOKEN, "MP_ACCESS_TOKEN no esta configurado", 503);
 

@@ -127,8 +127,8 @@ export const conPieIA = (html) => {
 
 // htmlparser2 va fijo en 10.x (package.json, overrides): la 12 es solo ESM y Vercel no
 // la carga desde sanitize-html (ERR_REQUIRE_ESM). La 10 no ve que `</style/>` cierra,
-// y el navegador sí: se quita todo lo que siga al nombre en las etiquetas de cierre.
-const sanear = (html) => sanitizeHtml(html.replace(/<\/([a-z][^\s/>]*)[\s/][^>]*>/gi, "</$1>"), SANITIZE_OPTIONS);
+// y el navegador sí: se cierra justo tras el nombre (lo que siga queda como texto).
+const sanear = (html) => sanitizeHtml(html.replace(/<\/([a-z][^\s/>]*)[\s/]+>?/gi, "</$1>"), SANITIZE_OPTIONS);
 
 export const sanitizeReportHtml = (html) => {
   const value = String(html || "");

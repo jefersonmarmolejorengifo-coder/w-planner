@@ -6,7 +6,7 @@ import { graph, org, breadcrumb } from '../lib/schema.js';
 
 const title = 'Política de Tratamiento de Datos Personales | Productivity-Plus';
 const description =
-  'Política de tratamiento de datos personales de Productivity-Plus, conforme a la Ley 1581 de 2012 y el Decreto 1074 de 2015 (habeas data): finalidades, derechos, encargados y transmisión internacional.';
+  'Política de tratamiento de datos personales de Productivity-Plus, conforme a la Ley 1581 de 2012 y el Decreto 1074 de 2015 (habeas data): finalidades, derechos, quién recibe los datos y envío fuera de Colombia.';
 const jsonld = graph(
   org,
   breadcrumb([
@@ -78,7 +78,8 @@ const jsonld = graph(
           <h3>4.2. Datos de la cuenta (usuarios registrados de la app)</h3>
           <ul>
             <li><strong>Datos de la cuenta.</strong> Nombre, correo electrónico, datos de tu suscripción y de tus pagos. Entras con un código que enviamos a tu correo; no usamos contraseña.</li>
-            <li>Finalidades: crear y administrar la cuenta; prestar el servicio de gestión de proyectos (tableros, Gantt, OKRs, sprints, reportes); gestionar el cobro de la suscripción a través de la pasarela de pagos; enviar comunicaciones transaccionales; soporte técnico; cumplimiento de obligaciones legales y contables.</li>
+            <li>Finalidades: crear y administrar la cuenta; prestar el servicio de gestión de proyectos (tableros, Gantt, OKRs, sprints, reportes); gestionar el cobro de la suscripción a través de la pasarela de pagos; enviar comunicaciones transaccionales; soporte técnico; cumplimiento de obligaciones legales y contables; vigilar que el servicio y los pagos funcionen, con los avisos y el asistente de inteligencia artificial de la sección 8; y reconocer a quien te recomendó {site.name} y calcular su comisión.</li>
+            <li><strong>Código de recomendación.</strong> Si llegaste por el enlace de alguien, tu navegador recuerda su código durante 30 días y lo guardamos en tu cuenta.</li>
           </ul>
           <h3>4.3. Datos que tu equipo escribe</h3>
           <p>
@@ -124,24 +125,30 @@ const jsonld = graph(
           </p>
           <p><strong>Incidentes.</strong> Si ocurre un incidente de seguridad con datos personales, lo reportamos a la Superintendencia de Industria y Comercio dentro de los 15 días hábiles siguientes a detectarlo.</p>
 
-          <h2>8. Encargados y envío de datos fuera de Colombia</h2>
+          <h2>8. Quién más recibe datos y envío fuera de Colombia</h2>
           <p>
-            Para prestar el servicio nos apoyamos en proveedores tecnológicos que actúan como <strong>Encargados</strong> y que pueden almacenar o procesar datos <strong>fuera de Colombia</strong>:
+            Para prestar el servicio usamos estos servicios, y varios guardan o procesan datos <strong>fuera de Colombia</strong>. Esto es lo que recibe cada uno:
           </p>
           <table>
-            <thead><tr><th>Proveedor</th><th>Servicio</th><th>Ubicación de los datos</th></tr></thead>
+            <thead><tr><th>Servicio</th><th>Para qué y qué recibe</th><th>Dónde se guardan los datos</th></tr></thead>
             <tbody>
-              <tr><td>Supabase / Amazon Web Services (AWS)</td><td>Base de datos, autenticación, almacenamiento</td><td>Estados Unidos</td></tr>
-              <tr><td>Vercel</td><td>Alojamiento y entrega de la aplicación web</td><td>Estados Unidos / red global</td></tr>
-              <tr><td>Anthropic</td><td>Generación de los reportes y del chat con IA a partir de tu tablero</td><td>Estados Unidos</td></tr>
-              <tr><td>MercadoPago</td><td>Procesamiento del pago de la suscripción</td><td>Colombia</td></tr>
-              <tr><td>Wompi (a través del Hub de {site.company})</td><td>Procesamiento del pago de la suscripción</td><td>Colombia</td></tr>
-              <tr><td>Resend</td><td>Envío de correos transaccionales</td><td>Estados Unidos</td></tr>
+              <tr><td>Supabase / Amazon Web Services (AWS)</td><td>Base de datos, autenticación y almacenamiento. Guarda tu cuenta, tus tableros y los datos de tu suscripción</td><td>Estados Unidos (AWS)</td></tr>
+              <tr><td>Vercel</td><td>Alojamiento de la app web. Por sus servidores pasa lo que envías y recibes, con tu dirección IP y datos del navegador</td><td>Estados Unidos / red global</td></tr>
+              <tr><td>Anthropic</td><td>Reportes y chat con IA, con los datos del tablero que se explican en la sección 4.4. También el asistente interno que se explica abajo</td><td>Estados Unidos</td></tr>
+              <tr><td>Mercado Pago</td><td>Procesar el pago de tu suscripción. Recibe tu correo, el número interno de tu cuenta, el plan, el código de quien te recomendó y los datos de la transacción</td><td>Según su propia política</td></tr>
+              <tr><td>Wompi, vía el Hub de {site.company}</td><td>Procesar el pago de tu suscripción. Recibe tu correo y los datos de la transacción</td><td>Según su propia política</td></tr>
+              <tr><td>Brevo</td><td>Enviar los recibos y avisos de cobro. Recibe tu correo, tu nombre si lo tenemos y el contenido del mensaje</td><td>Fuera de Colombia</td></tr>
+              <tr><td>Upstash</td><td>Frenar los intentos repetidos en la página de pago de Wompi. Recibe tu dirección IP</td><td>Fuera de Colombia</td></tr>
+              <tr><td>Resend</td><td>Enviar los demás correos: códigos de ingreso, invitaciones y reportes. Recibe el correo de quien los recibe y el contenido del mensaje</td><td>Estados Unidos</td></tr>
               <tr><td>Sentry</td><td>Registra errores técnicos; quitamos los datos personales que detectamos antes de enviarlos</td><td>Fuera de Colombia</td></tr>
-              <tr><td>Cloudflare</td><td>Comprueba que no eres un robot; recibe tu dirección IP y datos del navegador</td><td>Fuera de Colombia</td></tr>
+              <tr><td>Cloudflare</td><td>Comprueba que no eres un robot; recibe tu dirección IP y datos del navegador. También lleva los avisos internos que se explican abajo</td><td>Fuera de Colombia</td></tr>
+              <tr><td>Telegram</td><td>Recibe los avisos internos que se explican abajo</td><td>Fuera de Colombia</td></tr>
             </tbody>
           </table>
-          <p><strong>Envío de datos fuera de Colombia.</strong> Estos proveedores tratan los datos por encargo nuestro y solo para prestarte el servicio. Es una transmisión de datos (Decreto 1074 de 2015, art. 2.2.2.25.5.1).</p>
+          <p>Escribes los datos de tu tarjeta para la pasarela; {site.name} no los guarda.</p>
+          <p><strong>Avisos y asistente internos.</strong> Para vigilar que el servicio y los pagos funcionen usamos Cloudflare, Telegram y un asistente con inteligencia artificial de Anthropic. Cuando te registras, pagas, se rechaza un pago o cambia tu suscripción, Cloudflare y Telegram reciben un aviso con qué pasó, el plan, el valor y la moneda. Cloudflare recibe además un número interno, el medio de pago y la fecha. Anthropic recibe el plan, su estado y su fecha, los pagos (fecha, estado, valor y medio) y los títulos de los errores técnicos. Los informes del asistente también llegan por Telegram. Para esto no enviamos tu nombre ni el contenido de tus tableros. También aplica a las personas que invitas.</p>
+          <p>Completamos esta lista el 26 de diciembre de 2026. Brevo, Upstash, Telegram, Cloudflare y el asistente de Anthropic ya recibían datos antes de esa fecha. Hoy Cloudflare, Telegram y Anthropic también reciben tu correo casi oculto: solo se ven la primera letra y lo que va después de la arroba. Cuando dejemos de enviarlo, pondremos aquí la fecha.</p>
+          <p><strong>Envío de datos fuera de Colombia.</strong> Varios de estos servicios guardan datos fuera de Colombia, como indica la tabla. Usan los datos para prestarnos estos servicios. Mercado Pago, Wompi y Telegram también los tratan según sus propias políticas.</p>
 
           <h2>9. Vigencia de la política y período de conservación</h2>
           <ul>

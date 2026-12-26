@@ -125,6 +125,11 @@ export const conPieIA = (html) => {
   return /<\/body>/i.test(html) ? html.replace(/<\/body>/i, `${pie}</body>`) : html + pie;
 };
 
+// htmlparser2 va fijo en 10.x (package.json, overrides): la 12 es solo ESM y Vercel no
+// la carga desde sanitize-html (ERR_REQUIRE_ESM). La 10 no ve que `</style/>` cierra,
+// y el navegador sí: se quita todo lo que siga al nombre en las etiquetas de cierre.
+const sanear = (html) => sanitizeHtml(html.replace(/<\/([a-z][^\s/>]*)[\s/][^>]*>/gi, "</$1>"), SANITIZE_OPTIONS);
+
 export const sanitizeReportHtml = (html) => {
   const value = String(html || "");
 
@@ -143,7 +148,7 @@ export const sanitizeReportHtml = (html) => {
   }
 
   // sanitize-html elimina tags/atributos/CSS no permitidos sin romper el resto.
-  const sanitized = sanitizeHtml(value, SANITIZE_OPTIONS);
+  const sanitized = sanear(value);
 
   // Re-validar tamaño post-sanitización (debería bajar, no subir).
   const cleanLength = typeof Buffer !== "undefined"
@@ -175,7 +180,7 @@ export const sanitizeRichHtml = (html) => {
     throw err;
   }
 
-  const sanitized = sanitizeHtml(value, SANITIZE_OPTIONS);
+  const sanitized = sanear(value);
   const hadDoctype = value.trim().toLowerCase().startsWith("<!doctype");
   return hadDoctype ? `<!DOCTYPE html>\n${sanitized}` : sanitized;
 };

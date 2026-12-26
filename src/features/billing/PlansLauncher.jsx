@@ -72,8 +72,17 @@ export default function PlansLauncher({ variant = "header", cuenta }) {
         // pagaría dos veces. Solo un 200 con `false` lo permite: un 503 dice que al
         // servidor le falta la configuración del Hub y el cobro no activaría el plan.
         const res = await fetch('/api/subscription-portal', { headers: await getAuthJsonHeaders(), signal: AbortSignal.timeout(8000) });
-        const { mp_viva } = res.status === 200 ? await res.json() : {};
-        if (mp_viva !== false) {
+        const { mp_viva, falta_aceptar: faltaAceptar } = [200, 403].includes(res.status) ? await res.json() : {};
+        // Quien entró sin aceptar los textos (ya no renueva) puede usar lo que pagó, no comprar.
+        if (faltaAceptar !== undefined) {
+          if (faltaAceptar !== true) setReintento(tier);
+          setBusy(false);
+          toast(faltaAceptar === true
+            ? 'Para comprar un plan primero acepta los textos vigentes: toca «Leer y aceptar» o recarga la página.'
+            : 'No pudimos comprobar tu aceptación de los textos, así que no abrimos el pago. Intenta de nuevo.', { type: 'error', fijo: faltaAceptar === true });
+          return;
+        }
+        if (res.status !== 200 || mp_viva !== false) {
           if (mp_viva !== true) {
             console.error('[PlansLauncher] no se pudo comprobar la suscripción de Mercado Pago; no se abre el pago. Estado:', res.status);
             setReintento(tier);

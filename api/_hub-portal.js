@@ -62,3 +62,39 @@ export function construirUrlPortalHub(email) {
   const qs = new URLSearchParams({ app: slug, email: emailNorm, ts, sig });
   return `${baseUrl}/mi-suscripcion?${qs.toString()}`;
 }
+
+/**
+ * Cancela en el Hub las suscripciones de este correo. Devuelve los ids que canceló
+ * (ninguno si ya lo estaban) y lanza si el Hub no lo confirmó. Repetirlo no hace nada.
+ * @param {string} email
+ * @returns {Promise<string[]>}
+ */
+export async function cancelarEnHub(email) {
+  const secret = process.env.HUB_WEBHOOK_SECRET;
+  const slug = process.env.HUB_APP_SLUG;
+  const correo = String(email ?? "").trim().toLowerCase();
+  if (!secret || !slug || !process.env.HUB_WEBHOOK_URL || !correo) throw new Error("falta la configuración del Hub");
+  const url = `${new URL(process.env.HUB_WEBHOOK_URL).origin}/api/wompi/suscripciones/cancelar-por-email`;
+  const body = JSON.stringify({ cliente_email: correo, motivo: "no_acepta_textos" });
+  const pedir = () => {
+    const ts = Date.now().toString();
+    return fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Hub-Version": "1",
+        "X-App-Slug": slug,
+        "X-Timestamp": ts,
+        "X-Signature": crypto.createHmac("sha256", secret).update(`${slug}.${ts}.${body}`).digest("hex"),
+      },
+      body,
+      signal: AbortSignal.timeout(6000),
+    });
+  };
+  let res = await pedir();
+  // Un 500 puede llegar con la baja ya hecha y el aviso pendiente: repetir lo aclara.
+  if (res.status >= 500) res = await pedir();
+  const datos = await res.json().catch(() => null);
+  if (!res.ok || datos?.ok !== true) throw new Error(`el Hub respondió ${res.status}`);
+  return Array.isArray(datos.canceladas_ids) ? datos.canceladas_ids.filter((id) => typeof id === "string") : [];
+}

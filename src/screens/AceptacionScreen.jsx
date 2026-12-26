@@ -1,6 +1,6 @@
 import { lazy, Suspense, useState } from "react";
 import { supabase } from '../supabaseClient';
-import { aceptarTextos } from '../lib/aceptacion';
+import { aceptarTextos, conservaLoPagado, fechaPagada, noAceptarTextos } from '../lib/aceptacion';
 import { useDialog } from '../useDialog';
 
 const PremiumPanel = lazy(() => import('../features/config/PremiumPanel'));
@@ -15,14 +15,18 @@ const check = { width: 22, height: 22, margin: 0, flexShrink: 0, accentColor: "#
 // Se muestra con la sesión iniciada mientras falte aceptar los textos vigentes.
 //   textos    { version, ruta }, o null si no se pudo consultar: se ofrece reintentar, sin
 //             enlaces, porque no se sabe qué versión rige
-//   onSeguir  vuelve a consultar y, si ya está aceptado, entra a la app
+//   plan      { hasta, renueva, cancelable }, o null si no se pudo leer (ver leerPlanPagado)
+//   onSeguir  vuelve a consultar y, si ya está aceptado o canceló y le quedan días pagados, entra a la app
 // Sin aceptar siempre se puede ver y cancelar el plan, pedir el borrado y cerrar sesión.
-export default function AceptacionScreen({ textos, onSeguir }) {
+export default function AceptacionScreen({ textos, plan, onSeguir }) {
   const dialogRef = useDialog();
   const [marcas, setMarcas] = useState({ terminos: false, datos: false });
   const [ocupado, setOcupado] = useState(false);
   const [error, setError] = useState('');
   const [verPlan, setVerPlan] = useState(false);
+  const [confirmando, setConfirmando] = useState(false);
+  const [errorPlan, setErrorPlan] = useState('');
+  const sigue = conservaLoPagado(plan);
 
   const texto = (pagina, nombre) => (
     <a href={`${textos.ruta}/${pagina}`} target="_blank" rel="noopener" style={enlace}>{nombre}</a>
@@ -45,6 +49,19 @@ export default function AceptacionScreen({ textos, onSeguir }) {
           setError('Los textos cambiaron mientras los leías. Revísalos y vuelve a aceptar.');
         }
       }
+      await onSeguir();
+    } finally {
+      setOcupado(false);
+    }
+  };
+
+  const noAceptar = async () => {
+    if (ocupado) return;
+    setOcupado(true); setErrorPlan('');
+    try {
+      const { error: err } = await noAceptarTextos();
+      if (err) { setErrorPlan(err); return; }
+      setConfirmando(false);
       await onSeguir();
     } finally {
       setOcupado(false);
@@ -87,6 +104,39 @@ export default function AceptacionScreen({ textos, onSeguir }) {
             {ocupado ? "Un momento…" : textos ? "Aceptar y entrar" : "Reintentar"}
           </button>
         </form>
+
+        {textos && !plan && (
+          <p role="status" style={{ margin: "14px 0 0", fontSize: 13, lineHeight: 1.6, color: "rgba(255,255,255,0.85)" }}>
+            No pudimos consultar tu plan y no se canceló nada. Si tienes uno y no quieres aceptar, recarga la página en unos minutos.
+          </p>
+        )}
+        {textos && (sigue || plan?.cancelable) && (
+          <section aria-label="Si no aceptas" style={{ marginTop: 14, padding: "14px 16px", borderRadius: 14, border: "1px solid rgba(255,255,255,0.2)", fontSize: 13, lineHeight: 1.6, color: "rgba(255,255,255,0.9)" }}>
+            <p style={{ margin: 0 }}>
+              {sigue
+                ? `Tu plan no se renueva. Puedes seguir usándolo hasta el ${fechaPagada(plan.hasta)}, aunque no aceptes. No se devuelve dinero por los días que queden.`
+                : plan.hasta
+                  ? `Si no aceptas, tu plan no se renueva. Puedes seguir usándolo hasta el ${fechaPagada(plan.hasta)}. No se devuelve dinero por los días que queden.`
+                  : "Si no aceptas, puedes cancelar tu plan para que no se vuelva a cobrar. No te quedan días pagados."}
+            </p>
+            {errorPlan && <div role="alert" style={{ color: "#f87171", fontWeight: 500, marginTop: 6 }}>{errorPlan}</div>}
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "0 16px" }}>
+              {sigue && !confirmando && <button type="button" onClick={() => onSeguir()} disabled={ocupado} style={secundario}>Seguir sin aceptar</button>}
+              {plan.cancelable && !confirmando && (
+                <button type="button" onClick={() => setConfirmando(true)} disabled={ocupado} style={secundario}>
+                  {sigue ? "Cancelar del todo mi plan en pausa" : "No acepto"}
+                </button>
+              )}
+              {confirmando && (
+                <>
+                  <p style={{ margin: "8px 0 0", width: "100%", fontWeight: 700 }}>¿Cancelamos la renovación de tu plan?</p>
+                  <button type="button" onClick={noAceptar} disabled={ocupado} style={{ ...secundario, color: "#fca5a5" }}>{ocupado ? "Cancelando…" : "Sí, cancelar la renovación"}</button>
+                  <button type="button" onClick={() => { setConfirmando(false); setErrorPlan(''); }} disabled={ocupado} style={secundario}>Volver</button>
+                </>
+              )}
+            </div>
+          </section>
+        )}
 
         <div style={{ marginTop: 14, fontSize: 13, lineHeight: 1.6, color: "rgba(255,255,255,0.75)", textAlign: "center" }}>
           <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "center", gap: "0 16px" }}>

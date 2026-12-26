@@ -6,7 +6,16 @@
 //   URL: https://w-planner.vercel.app/api/mp-webhook
 //   Eventos: subscription_preapproval, subscription_authorized_payment
 
-import { applyCors, createAdminClient, fetchWithTimeout, finPagado, finPeriodoPagado, planVivo } from "./_auth.js";
+import {
+  applyCors,
+  createAdminClient,
+  fetchWithTimeout,
+  finPagado,
+  finPeriodoPagado,
+  planVivo,
+  intentosDe,
+} from "./_auth.js";
+export { hubSigueVivo, intentosDe, mpSigueVivo } from "./_auth.js";
 import { notificarPagoAlHub } from "./_hub-client.js";
 import crypto from "node:crypto";
 
@@ -224,46 +233,8 @@ export const planAlDia = (fila) => (planVivo(fila) ? fila : planDeMp(fila, null)
 const tieneAlgoPagado = (fila) => planVivo(fila) || planVivo(fila?.metadata?.mp_debajo)
   || planVivo(fila?.metadata?.hub_debajo && { ...fila.metadata.hub_debajo, metadata: { provider: "wompi-hub" } });
 
-/**
- * ¿Hay una suscripción del Hub que pueda volver a cobrar? Desde aquí no se cancela.
- * Con `enPausa` cuenta también la pausada con días pagados: no está cancelada.
- */
-export async function hubSigueVivo(admin, userId, fila, { enPausa = false } = {}) {
-  if (fila?.metadata?.provider === "wompi-hub" && fila.status === "active" && planVivo(fila)
-      && fila.metadata.grant !== "comp") return true;
-  // Vencida, devuelta, debajo de un plan de Mercado Pago o junto a otra cancelada: lo
-  // dicen los avisos guardados. Sin constancia de la baja, sigue viva.
-  const { data, error } = await admin.rpc("hub_sigue_vivo", { p_user_id: userId, p_en_pausa: enPausa });
-  if (error) throw new Error(`leer la suscripción del Hub: ${error.message}`);
-  return data === true;
-}
-
-export const intentosDe = (m) => {
-  const lista = m?.mp_intentos || [];
-  const p = m?.mp_pendiente;
-  return p?.id && !lista.some((i) => i.id === p.id) ? [...lista, p] : lista;
-};
 export const esperaPrimerPago = (intento) =>
   Date.now() - Date.parse(intento?.autorizado_en ?? "") < ESPERA_PRIMER_PAGO_MS;
-
-/**
- * ¿Hay una suscripción de MP que pueda volver a cobrar? Según la fila, sin preguntar a
- * MP: ante la duda, sí. Un pago abierto que nunca se autorizó no cuenta.
- */
-export function mpSigueVivo(fila) {
-  const m = fila?.metadata || {};
-  const actual = fila?.mp_preapproval_id;
-  if (Object.values(m.mp_retiradas || {}).some((estado) => estado !== "cancelada")) return true;
-  const intentos = intentosDe(m);
-  if (intentos.some((i) => !i.cancelado && (i.autorizado_en || i.rechazado_en))) return true;
-  if (!actual || m.mp_retiradas?.[actual] || intentos.some((i) => i.id === actual)) return false;
-  const plan = m.provider !== "wompi-hub" ? fila
-    : m.mp_debajo?.mp_preapproval_id === actual ? m.mp_debajo : null;
-  if (!plan) return true;
-  // Sin `baja` anotada, 'cancelled' es una baja de la versión anterior.
-  return plan.status !== "pending" && plan.metadata?.baja !== "cancelacion"
-    && !(plan.status === "cancelled" && !plan.metadata?.baja);
-}
 
 // Cambia (o quita, con intento = null) una compra abierta sin tocar las demás.
 export function conIntento(m, id, intento) {

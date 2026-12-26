@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 // Aviso previo del cambio de textos legales. No bloquea; se recuerda al cerrarlo.
-const CLAVE = "pp_aviso_legal_2027_01";
+const CLAVE = "pp_aviso_legal_2027_01b";
 const RIGEN = Date.parse("2027-01-10T00:00:00-05:00"); // desde ese día el aviso ya no aplica
 const enlace = { color: "#4dd8e8", textDecoration: "underline" };
 
@@ -31,7 +31,10 @@ export default function AvisoLegal() {
         Nuestros textos legales cambian el 10 de enero de 2027:{" "}
         <a href="/terminos" target="_blank" rel="noopener" style={enlace}>Términos</a>,{" "}
         <a href="/privacidad" target="_blank" rel="noopener" style={enlace}>Privacidad</a> y{" "}
-        <a href="/tratamiento-datos" target="_blank" rel="noopener" style={enlace}>Tratamiento de datos</a>.
+        <a href="/tratamiento-datos" target="_blank" rel="noopener" style={enlace}>Tratamiento de datos</a>.{" "}
+        Ahora nombran a todos los servicios que reciben tus datos, algunos desde antes, y dicen que
+        usamos algunos para vigilar el servicio con inteligencia artificial y calcular la comisión de
+        quien te recomendó.
       </div>
       <button type="button" onClick={cerrar}
         style={{ marginTop: 8, minHeight: 36, padding: "6px 14px", background: "transparent", color: "#fff", border: "1px solid rgba(255,255,255,0.4)", borderRadius: 8, cursor: "pointer", fontSize: 13, fontFamily: "inherit" }}>

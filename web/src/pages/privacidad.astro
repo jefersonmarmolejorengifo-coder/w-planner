@@ -56,6 +56,7 @@ const jsonld = graph(
           <ul>
             <li><strong>Datos de la cuenta.</strong> Nombre, correo electrónico, datos de tu suscripción y de tus pagos. Entras con un código que enviamos a tu correo; no usamos contraseña.</li>
             <li>Los nombres y correos de las personas que invitas a colaborar en tus tableros.</li>
+            <li>El código de quien te recomendó, si llegaste por su enlace. Tu navegador lo recuerda durante 30 días y lo guardamos en tu cuenta.</li>
           </ul>
           <p><strong>Datos operativos que ingresas en tus tableros:</strong> proyectos, tareas, comentarios, sprints, OKRs y las respuestas que tu equipo da en las retros. Cuando generas un reporte, se envía uno programado o usas el chat con IA, el contenido relevante del tablero va a nuestro proveedor de IA para producir ese reporte o esa respuesta (ver sección 4).</p>
           <p class="small muted">No pedimos datos sensibles (salud, religión, orientación política, biométricos, etc.). No los ingreses en la app.</p>
@@ -68,34 +69,41 @@ const jsonld = graph(
             <li>Enviarte correos transaccionales: confirmación de cuenta, avisos de tu suscripción, notificaciones de reportes e invitaciones a tableros.</li>
             <li>Darte soporte técnico y atender tus solicitudes.</li>
             <li>Cumplir obligaciones legales, contables y tributarias.</li>
+            <li>Vigilar que el servicio y los pagos funcionen, con los avisos y el asistente de inteligencia artificial de la sección 4.</li>
+            <li>Reconocer a quien te recomendó {site.name} y calcular su comisión.</li>
           </ul>
 
           <h2>4. ¿Con quién compartimos tus datos?</h2>
           <p>
-            Para que {site.name} funcione, nos apoyamos en proveedores tecnológicos que actúan
-            como <strong>encargados</strong> del tratamiento: tratan tus datos por cuenta nuestra, con deberes de confidencialidad y seguridad.
+            Para que {site.name} funcione usamos estos servicios. Esto es lo que recibe cada uno:
           </p>
           <table>
-            <thead><tr><th>Proveedor</th><th>Para qué</th><th>Dónde se guardan los datos</th></tr></thead>
+            <thead><tr><th>Servicio</th><th>Para qué y qué recibe</th><th>Dónde se guardan los datos</th></tr></thead>
             <tbody>
-              <tr><td>Supabase / Amazon Web Services (AWS)</td><td>Base de datos, autenticación y almacenamiento</td><td>Estados Unidos (AWS)</td></tr>
-              <tr><td>Vercel</td><td>Alojamiento y funcionamiento de la app web</td><td>Estados Unidos / red global</td></tr>
-              <tr><td>Anthropic</td><td>Generación de los reportes y del chat con IA a partir de tu tablero</td><td>Estados Unidos</td></tr>
-              <tr><td>MercadoPago</td><td>Procesar el pago de tu suscripción</td><td>Colombia</td></tr>
-              <tr><td>Wompi, vía el Hub de {site.company}</td><td>Procesar el pago de tu suscripción</td><td>Colombia</td></tr>
-              <tr><td>Resend</td><td>Envío de correos transaccionales</td><td>Estados Unidos</td></tr>
+              <tr><td>Supabase / Amazon Web Services (AWS)</td><td>Base de datos, autenticación y almacenamiento. Guarda tu cuenta, tus tableros y los datos de tu suscripción</td><td>Estados Unidos (AWS)</td></tr>
+              <tr><td>Vercel</td><td>Alojamiento de la app web. Por sus servidores pasa lo que envías y recibes, con tu dirección IP y datos del navegador</td><td>Estados Unidos / red global</td></tr>
+              <tr><td>Anthropic</td><td>Reportes y chat con IA, con los datos del tablero que se explican en «Informes con IA». También el asistente interno que se explica abajo</td><td>Estados Unidos</td></tr>
+              <tr><td>Mercado Pago</td><td>Procesar el pago de tu suscripción. Recibe tu correo, el número interno de tu cuenta, el plan, el código de quien te recomendó y los datos de la transacción</td><td>Según su propia política</td></tr>
+              <tr><td>Wompi, vía el Hub de {site.company}</td><td>Procesar el pago de tu suscripción. Recibe tu correo y los datos de la transacción</td><td>Según su propia política</td></tr>
+              <tr><td>Brevo</td><td>Enviar los recibos y avisos de cobro. Recibe tu correo, tu nombre si lo tenemos y el contenido del mensaje</td><td>Fuera de Colombia</td></tr>
+              <tr><td>Upstash</td><td>Frenar los intentos repetidos en la página de pago de Wompi. Recibe tu dirección IP</td><td>Fuera de Colombia</td></tr>
+              <tr><td>Resend</td><td>Enviar los demás correos: códigos de ingreso, invitaciones y reportes. Recibe el correo de quien los recibe y el contenido del mensaje</td><td>Estados Unidos</td></tr>
               <tr><td>Sentry</td><td>Registra errores técnicos; quitamos los datos personales que detectamos antes de enviarlos</td><td>Fuera de Colombia</td></tr>
-              <tr><td>Cloudflare</td><td>Comprueba que no eres un robot; recibe tu dirección IP y datos del navegador</td><td>Fuera de Colombia</td></tr>
+              <tr><td>Cloudflare</td><td>Comprueba que no eres un robot; recibe tu dirección IP y datos del navegador. También lleva los avisos internos que se explican abajo</td><td>Fuera de Colombia</td></tr>
+              <tr><td>Telegram</td><td>Recibe los avisos internos que se explican abajo</td><td>Fuera de Colombia</td></tr>
             </tbody>
           </table>
-          <p>No vendemos tus datos personales. Solo los compartimos con estos proveedores para prestarte el servicio, o cuando la ley o una autoridad lo exijan.</p>
+          <p>Escribes los datos de tu tarjeta para la pasarela; {site.name} no los guarda.</p>
+          <p><strong>Avisos y asistente internos.</strong> Para vigilar que el servicio y los pagos funcionen usamos Cloudflare, Telegram y un asistente con inteligencia artificial de Anthropic. Cuando te registras, pagas, se rechaza un pago o cambia tu suscripción, Cloudflare y Telegram reciben un aviso con qué pasó, el plan, el valor y la moneda. Cloudflare recibe además un número interno, el medio de pago y la fecha. Anthropic recibe el plan, su estado y su fecha, los pagos (fecha, estado, valor y medio) y los títulos de los errores técnicos. Los informes del asistente también llegan por Telegram. Para esto no enviamos tu nombre ni el contenido de tus tableros. También aplica a las personas que invitas.</p>
+          <p>Completamos esta lista el 26 de diciembre de 2026. Brevo, Upstash, Telegram, Cloudflare y el asistente de Anthropic ya recibían datos antes de esa fecha. Hoy Cloudflare, Telegram y Anthropic también reciben tu correo casi oculto: solo se ven la primera letra y lo que va después de la arroba. Cuando dejemos de enviarlo, pondremos aquí la fecha.</p>
+          <p>No vendemos tus datos personales. Solo los compartimos con los servicios que nombramos aquí, o cuando la ley o una autoridad lo exijan.</p>
 
           <p>
             <strong>Informes con IA.</strong> Solo enviamos datos del proyecto a Anthropic si la IA del proyecto está activa. Si la apagas, no se genera ningún informe, tampoco los programados, y no se puede usar el chat. Los informes programados que dejes activos vuelven a salir si la enciendes de nuevo. Enviamos a Anthropic, en Estados Unidos, lo siguiente: para el informe Scrum, los nombres de los responsables, los números y títulos de tareas, los comentarios de las tareas con movimiento reciente (con el nombre de quien los escribió, cuando consta) y las cifras de avance; para los demás informes y el chat, los nombres, las tareas con sus detalles, los comentarios, las respuestas de retros y los informes anteriores de ese proyecto, y lo que se escribe en el chat. Con eso se escriben informes que describen el aporte, la carga y los bloqueos de cada integrante, y se responden preguntas de quien dirige el proyecto. <strong>El reporte evolutivo también interpreta el tono y el ánimo de lo que escribes.</strong> Nosotros no decidimos nada sobre ti con esos informes. Puedes pedir una copia de lo que hay sobre ti, corregirlo u oponerte escribiendo a quien dirige el proyecto o a <a href="mailto:info@softatumedida.com">info@softatumedida.com</a>.
           </p>
 
           <h2>5. Envío de datos fuera de Colombia</h2>
-          <p>Estos proveedores tratan los datos por encargo nuestro y solo para prestarte el servicio. Es una transmisión de datos (Decreto 1074 de 2015, art. 2.2.2.25.5.1).</p>
+          <p>Varios de estos servicios guardan datos fuera de Colombia, como indica la tabla de la sección 4. Usan los datos para prestarnos estos servicios. Mercado Pago, Wompi y Telegram también los tratan según sus propias políticas.</p>
 
           <h2>6. ¿Cuáles son tus derechos y cómo los ejerces?</h2>
           <p>

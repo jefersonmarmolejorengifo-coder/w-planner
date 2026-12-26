@@ -3,6 +3,7 @@ import { supabase } from "../supabaseClient";
 import { calcAporte } from "../lib/aporte";
 import { readCustomFieldValue } from "../lib/customFields";
 import { dbToTask, taskToDb } from "../lib/taskMapping";
+import { tomarSesion } from "../lib/sesion";
 import { useToast } from "../ui/Toast";
 import { getColombiaNow, hoyColombia } from "../lib/format";
 
@@ -77,6 +78,7 @@ export function useTasks({ projectId, dimensions, hasCustomFieldsSchema, activeU
     let updateQuery = supabase.from('tasks').update(dbTask).eq('id', task.id);
     if (projectId) updateQuery = updateQuery.eq('project_id', projectId);
     if (prevUpdatedAt) updateQuery = updateQuery.eq('updated_at', prevUpdatedAt);
+    const sigue = tomarSesion();
     const { data: updatedRows, error } = await updateQuery.select();
 
     // Conflicto: con guard activo, 0 filas afectadas significa que el updated_at
@@ -101,8 +103,8 @@ export function useTasks({ projectId, dimensions, hasCustomFieldsSchema, activeU
     }
 
     if (!error) {
-      // Log significant field changes to task_history
-      if (projectId && activeUser) {
+      // Log significant field changes to task_history (nunca con la sesión de otra cuenta)
+      if (projectId && activeUser && sigue()) {
         const oldTask = tasks.find(t => t.id === task.id);
         if (oldTask) {
           const tracked = [

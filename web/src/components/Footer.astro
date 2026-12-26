@@ -1,7 +1,7 @@
 ---
 import { site, nav, APP_URL } from '../data/site.js';
 import { features } from '../data/features.js';
-import { CORREO } from '../data/legal.js';
+import { EMPRESA, NIT, DIRECCION, PAIS, TELEFONO, CORREO } from '../data/legal.js';
 const year = 2026;
 ---
 <footer class="footer">
@@ -36,6 +36,12 @@ const year = 2026;
       </div>
     </div>
     <hr class="divider" style="margin: 34px 0 20px;" />
+    <p class="small muted mt-0 legal-id">
+      {EMPRESA.toUpperCase()} · NIT {NIT} · {DIRECCION}, Cali, {PAIS} ·
+      <a href={`mailto:${CORREO}`} style="display: inline;">{CORREO}</a> ·
+      <a href={`tel:${TELEFONO.replaceAll(' ', '')}`} style="display: inline;">{TELEFONO}</a> ·
+      <a href="https://www.sic.gov.co" style="display: inline;">Superintendencia de Industria y Comercio</a>
+    </p>
     <p class="small muted mt-0">© {year} {site.company}. Productivity-Plus. Hecho en Colombia para toda Latinoamérica.</p>
   </div>
 </footer>

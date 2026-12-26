@@ -18,11 +18,13 @@
 //   _supabase.js   → getSupabaseUrl, getSupabaseAnonKey, getSupabaseServiceKey,
 //                    createSupabase, createAdminClient
 //   _auth.js       → getBearerToken, getAuthenticatedUser, assertProjectAccess,
-//                    enforceRateLimit, assertProjectCanUseIa
+//                    enforceRateLimit, assertProjectCanUseIa, secretoValido,
+//                    finDiaColombia, finPeriodoPagado, finPagado,
+//                    planVivo
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { jwtVerify, createRemoteJWKSet } from "jose";
-import { getSupabaseUrl } from "./_supabase.js";
+import { createSupabase, getSupabaseUrl } from "./_supabase.js";
 
 // ── JWKS (privado al módulo) ──────────────────────────────────────────────────
 // Cachea el RemoteJWKSet para no reconstruir la URL en cada verificación.
@@ -59,8 +61,34 @@ export const getBearerToken = (req) => {
 // Verifica el JWT contra la JWKS pública de Supabase (firma criptográfica).
 // No depende de auth.sessions; sobrevive logins múltiples y rotaciones de la
 // tabla de sesiones que rompen `auth.getUser(token)` server-side.
-// Lanza con .status 401 si el token es inválido o está expirado.
-export const getAuthenticatedUser = async (token) => {
+// Lanza con .status 401 si el token es inválido o está expirado, y 403 si falta
+// aceptar los textos legales vigentes. sinAceptacion: true solo para lo que debe
+// poder hacer quien no acepta (ver y cancelar su plan).
+export const getAuthenticatedUser = async (token, { sinAceptacion = false } = {}) => {
+  const user = await verificarToken(token);
+  if (!sinAceptacion) await exigirAceptacion(token);
+  return user;
+};
+
+// La versión vigente y quién aceptó los decide la base (migración 20261226120000).
+const exigirAceptacion = async (token) => {
+  const { data, error } = await createSupabase(token).rpc("mi_aceptacion_legal");
+  if (data?.aceptada === true) return;
+  // Código nuevo sin la migración: no se bloquea a nadie, pero queda dicho. Solo
+  // PGRST202 (la API no conoce la función); 42883 es que falta algo por dentro.
+  if (error?.code === "PGRST202") {
+    console.error("[aceptacion] falta la migración 20261226120000: no se exige la aceptación.");
+    return;
+  }
+  if (error || !data) console.error("[aceptacion] no se pudo consultar:", error?.message);
+  const err = error || !data
+    ? new Error("No pudimos comprobar tu aceptación de los términos. Intenta de nuevo en unos minutos.")
+    : new Error("Para seguir, recarga la página y acepta los términos y el tratamiento de datos vigentes.");
+  err.status = error || !data ? 503 : 403;
+  throw err;
+};
+
+const verificarToken = async (token) => {
   if (!token) {
     const err = new Error("Authorization bearer token is required");
     err.status = 401;
@@ -165,30 +193,88 @@ export const assertProjectAccess = async (supabase, user, projectId, { ownerOnly
 // Llama a la RPC check_rate_limit (migración 033) que incrementa un contador de
 // ventana fija y devuelve si sigue dentro del límite. Lanza 429 si se excede.
 // Fail-open ante errores de infraestructura (incluida la RPC ausente, 42883)
-// para no romper la feature si la migración no está aplicada.
+// para no romper la feature si la migración no está aplicada. Con estricto=true
+// (IA y correo, que cuestan dinero) no poder consultar el límite es un 503.
+// `supabase` debe ser el cliente service_role: con el token del usuario, él mismo
+// podría gastar el contador de otro llamando a la RPC.
 //   key            identificador del bucket, p.ej. `invite:<userId>`
 //   max            máximo de solicitudes por ventana
 //   windowSeconds  tamaño de la ventana en segundos
-export const enforceRateLimit = async (supabase, { key, max, windowSeconds }) => {
+export const enforceRateLimit = async (supabase, { key, max, windowSeconds, estricto = false }) => {
+  const sinLimite = (detalle) => {
+    console.warn("[rateLimit] no se pudo consultar:", detalle);
+    if (!estricto) return;
+    const err = new Error("No pudimos procesar tu solicitud ahora. Intenta de nuevo en unos minutos.");
+    err.status = 503;
+    throw err;
+  };
+  if (!supabase) return sinLimite("falta la clave service_role");
   try {
     const { data: allowed, error } = await supabase.rpc("check_rate_limit", {
       p_key: key,
       p_max: max,
       p_window_seconds: windowSeconds,
     });
-    if (error) {
-      if (error.code !== "42883") console.warn("[rateLimit] check falló:", error.message);
-      return; // fail-open ante error de infra / RPC ausente
-    }
+    if (error) return sinLimite(error.message);
     if (allowed === false) {
       const err = new Error("Demasiadas solicitudes. Espera un momento e intenta de nuevo.");
       err.status = 429;
       throw err;
     }
   } catch (e) {
-    if (e?.status === 429) throw e;
-    console.warn("[rateLimit] excepción:", e?.message);
+    if (e?.status) throw e;
+    return sinLimite(e?.message);
   }
+};
+
+// Compara un secreto recibido en tiempo constante. Vale en edge y en Node.
+export const secretoValido = (recibido, esperado) => {
+  if (!recibido || !esperado) return false;
+  const a = new TextEncoder().encode(String(recibido));
+  const b = new TextEncoder().encode(String(esperado));
+  let dif = a.length ^ b.length;
+  for (let i = 0; i < b.length; i++) dif |= (a[i] ?? 0) ^ b[i];
+  return dif === 0;
+};
+
+// ── Vigencia del plan ─────────────────────────────────────────────────────────
+// Espejo en JS de fin_dia_colombia y plan_vigente (20261222140000) para los
+// manejadores de pagos. El acceso lo decide siempre la base.
+
+const COLOMBIA_MS = 5 * 3600_000; // UTC-5 fijo, sin horario de verano
+
+// Medianoche de Colombia que cierra el día de `fecha`. Las 00:00 UTC exactas son
+// una fecha sin hora, y se leen por su día UTC.
+export const finDiaColombia = (fecha) => {
+  const ms = new Date(fecha).getTime();
+  const dia = new Date(ms % 86_400_000 === 0 ? ms : ms - COLOMBIA_MS);
+  return new Date(Date.UTC(dia.getUTCFullYear(), dia.getUTCMonth(), dia.getUTCDate() + 1) + COLOMBIA_MS);
+};
+
+// Fin del mes que paga un cobro: último segundo del día en Colombia (04:59:59 UTC).
+export const finPeriodoPagado = (fechaCobro) => {
+  const d = new Date(new Date(fechaCobro).getTime() - COLOMBIA_MS);
+  const diasDelMes = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 2, 0)).getUTCDate();
+  const dia = Math.min(d.getUTCDate(), diasDelMes);
+  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, dia + 1) + COLOMBIA_MS - 1000);
+};
+
+// Hasta cuándo está pagado, o null si no hay fecha. `fila`: users_premium.
+export const finPagado = (fila) => {
+  const porFecha = fila?.current_period_end ? finDiaColombia(fila.current_period_end) : null;
+  const porPago = fila?.last_payment_at ? finDiaColombia(finPeriodoPagado(fila.last_payment_at)) : null;
+  if (fila?.metadata?.provider === "wompi-hub" || !porFecha || !porPago) return porFecha || porPago;
+  return porFecha > porPago ? porFecha : porPago;
+};
+
+// ¿Tiene acceso ahora? 'active' (con su gracia de 7 días) o de baja/en pausa con
+// el periodo pagado sin vencer.
+export const planVivo = (fila, ahora = Date.now()) => {
+  if (!fila?.tier || fila.tier === "free") return false;
+  const fin = finPagado(fila);
+  if (fila.status === "cancelled") return !!fin && fin.getTime() > ahora;
+  if (fila.status !== "active") return false;
+  return fila.metadata?.grant === "comp" || !fila.current_period_end || fin.getTime() + 7 * 86_400_000 > ahora;
 };
 
 // ── Billing / IA (H-006) ──────────────────────────────────────────────────────
@@ -215,7 +301,8 @@ export const assertProjectCanUseIa = async (supabase, projectId) => {
       err.status = 503;
       throw err;
     }
-    const err = new Error(`No pude verificar premium: ${error.message}`);
+    console.error("[assertProjectCanUseIa] no se pudo verificar el plan:", error.message);
+    const err = new Error("Error interno");
     err.status = 500;
     throw err;
   }

@@ -9,6 +9,7 @@
 
 import React, { useState, useId } from "react";
 import { useDialog } from "./useDialog";
+import { tomarSesion } from "./lib/sesion";
 
 export default function NameCaptureModal({ supabase, authUser, onComplete }) {
   const titleId = useId();
@@ -28,17 +29,19 @@ export default function NameCaptureModal({ supabase, authUser, onComplete }) {
     const trimmed = name.trim();
     if (trimmed.length < 3) { setError("Tu nombre debe tener al menos 3 caracteres."); return; }
     if (trimmed.length > 80) { setError("El nombre es demasiado largo (máx 80)."); return; }
-    if (!/^[\p{L}\p{M}\s'.\-]+$/u.test(trimmed)) {
+    if (!/^[\p{L}\p{M}\s'.-]+$/u.test(trimmed)) {
       setError("Usa solo letras, espacios y - . ' (sin números o símbolos raros).");
       return;
     }
 
     setSaving(true);
     setError("");
+    const sigue = tomarSesion();
     try {
       // 1. Guarda en auth.user_metadata
       const { error: e1 } = await supabase.auth.updateUser({ data: { full_name: trimmed } });
       if (e1) throw e1;
+      if (!sigue()) return; // el RPC renombra a quien tenga la sesión
 
       // 2. Propaga a project_members + participants vía RPC
       const { error: e2 } = await supabase.rpc("sync_my_name_across_projects", { p_name: trimmed });

@@ -120,7 +120,7 @@ export default function TeamPulseTab({ projectId, isOwner }) {
       <div style={{ background: "linear-gradient(135deg,#542c9c,#0aa0ab)", borderRadius: 12, padding: 20, marginBottom: 18, color: "#fff" }}>
         <h2 style={{ margin: "0 0 4px 0", fontSize: 22, fontWeight: 700 }}>🌡 Pulso del equipo</h2>
         <p style={{ margin: 0, opacity: 0.92, fontSize: 13 }}>
-          Sentimiento sprint a sprint según lo que el propio equipo te cuenta. Las señalizaciones son anónimas: solo ves conteos agregados.
+          Sentimiento sprint a sprint según lo que el propio equipo te cuenta. De las señalizaciones solo ves conteos agregados.
         </p>
       </div>
 

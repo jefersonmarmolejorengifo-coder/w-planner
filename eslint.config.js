@@ -27,6 +27,11 @@ export default defineConfig([
     },
   },
   {
+    // Dobles de las pruebas de base de datos: corren en Node.
+    files: ['supabase/tests/**/*.{js,mjs}'],
+    languageOptions: { globals: globals.node },
+  },
+  {
     files: ['api/**/*.js', 'scripts/**/*.js', 'scripts/**/*.mjs'],
     languageOptions: {
       globals: {

@@ -19,6 +19,7 @@
 import { useEffect } from "react";
 import { getReferralCode } from "./useReferralCapture";
 import { supabase } from "../supabaseClient";
+import { tomarSesion } from "../lib/sesion";
 
 const SYNC_FLAG_KEY = "wplanner_ref_synced";
 
@@ -47,10 +48,11 @@ export function useReferralSync(authUser) {
     }
 
     const sync = async () => {
+      const sigue = tomarSesion();
       try {
         const { data: sessionData } = await supabase.auth.getSession();
         const token = sessionData?.session?.access_token;
-        if (!token) return;
+        if (!token || !sigue()) return;
 
         const res = await fetch("/api/capture-referral", {
           method: "POST",

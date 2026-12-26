@@ -6,7 +6,7 @@
 //   URL: https://w-planner.vercel.app/api/mp-webhook
 //   Eventos: subscription_preapproval, subscription_authorized_payment
 
-import { applyCors, createAdminClient, fetchWithTimeout } from "./_auth.js";
+import { applyCors, createAdminClient, fetchWithTimeout, finPagado, finPeriodoPagado, planVivo } from "./_auth.js";
 import { notificarPagoAlHub } from "./_hub-client.js";
 import crypto from "node:crypto";
 
@@ -57,6 +57,21 @@ async function fetchPreapproval(id, token) {
   return r.json();
 }
 
+// El aviso subscription_authorized_payment trae el id de la FACTURA de la
+// suscripción, no el del pago: el pago va dentro. Devuelve null si la factura aún
+// no tiene pago. Si MP no la reconoce como factura, se trata como id de pago.
+async function fetchPagoDeFactura(id, token) {
+  const r = await fetchWithTimeout(`https://api.mercadopago.com/authorized_payments/${id}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (r.status === 404 || r.status === 400) return fetchPayment(id, token);
+  if (!r.ok) throw new Error(`MP authorized_payment fetch failed: ${r.status}`);
+  const factura = await r.json();
+  if (!factura?.payment?.id) return null;
+  const pago = await fetchPayment(factura.payment.id, token);
+  return { ...pago, preapproval_id: pago?.preapproval_id || factura.preapproval_id };
+}
+
 async function fetchPayment(id, token) {
   const r = await fetchWithTimeout(`https://api.mercadopago.com/v1/payments/${id}`, {
     headers: { Authorization: `Bearer ${token}` },
@@ -74,6 +89,537 @@ export function mapStatus(mpStatus) {
     case "pending":    return "pending";
     default:           return "pending";
   }
+}
+
+// Consulta y cancelación caben juntas en los 30 s de la función.
+const PLAZO_CANCELAR_MS = 6000;
+
+// Cancela una suscripción en MP. Devuelve { estado, pa }:
+//   'cancelada'  ya no cobra (`existia: false` si MP no la conoce);
+//   'pendiente'  nunca se autorizó: no hay nada que cancelar.
+// Lanza si no se pudo; `err.pa` lleva la suscripción si alcanzó a leerse.
+export async function cancelarPreapproval(id, token) {
+  const url = `https://api.mercadopago.com/preapproval/${encodeURIComponent(id)}`;
+  const headers = { "Content-Type": "application/json", Authorization: `Bearer ${token}` };
+  const actual = await fetchWithTimeout(url, { headers }, PLAZO_CANCELAR_MS);
+  if (actual.status === 404) return { estado: "cancelada", existia: false };
+  if (!actual.ok) throw new Error(`consulta ${actual.status}`);
+  const pa = await actual.json();
+  if (pa.status === "pending") return { estado: "pendiente", pa };
+  if (pa.status === "cancelled") return { estado: "cancelada", existia: true, pa };
+  try {
+    const baja = await fetchWithTimeout(url, { method: "PUT", headers, body: JSON.stringify({ status: "cancelled" }) }, PLAZO_CANCELAR_MS);
+    if (baja.status === 404) return { estado: "cancelada", existia: false };
+    const cuerpo = await baja.json().catch(() => ({}));
+    if (!baja.ok || cuerpo.status !== "cancelled") throw new Error(`cancelación ${baja.status}`);
+    return { estado: "cancelada", existia: true, pa: { ...pa, ...cuerpo } };
+  } catch (e) {
+    throw Object.assign(e, { pa });
+  }
+}
+
+// ── Cambios de plan ───────────────────────────────────────────────────────────
+// La vigencia la decide la base (plan_vigente). Aquí solo se guarda lo que pasó,
+// con tres reglas: last_payment_at y el fin de periodo salen solo de pagos
+// aprobados, un aviso solo afecta al plan que su suscripción sostiene, y una baja
+// o pausa conserva lo ya pagado.
+//
+// Un usuario puede tener varias suscripciones de MP. users_premium.metadata lleva
+// la cuenta; un cobro del Hub conserva estas claves (20261222150000):
+//   mp_intentos   compras abiertas: [{ id, tier, creado_en, autorizado_en }]; con `cancelado` o
+//                 `pausado_en`, la baja o la pausa llegó antes que su primer pago, que aún
+//                 puede venir en camino
+//   mp_pendiente  la que espera su primer pago o, si no hay, la última abierta
+//   mp_retiradas  { id: estado } de las que ya no sostienen el plan: 'anterior' (hay
+//                 otra compra abierta encima), 'falta' (por cancelar en MP),
+//                 'desconocida' (cobró sin saberse su origen), 'cancelada'
+//   mp_desde      primer pago de la suscripción actual
+//   mp_devueltos  cobros devueltos: [{ id, sub, fecha }]
+//   mp_sin_origen cobros sin suscripción (o de una que no estaba anotada, `sub`):
+//                 [{ id, fecha, estado, sub }]
+//   mp_debajo     el plan de MP que no ocupa la fila: la tiene otro del Hub o de MP
+//   hub_debajo    lo pone la base: resumen del plan del Hub que hay debajo
+// Con un plan de cada vía vale el mayor, ocupe la fila cuál la ocupe: lo decide
+// plan_actual (20261222140000) al leer.
+const CLAVES_MP = ["mp_intentos", "mp_pendiente", "mp_retiradas", "mp_desde", "mp_devueltos", "mp_sin_origen"];
+
+// Plazo para que llegue el primer pago de una autorización. Pasado, se puede
+// volver a comprar: un pago que nunca llega no bloquea para siempre.
+const ESPERA_PRIMER_PAGO_MS = 24 * 3600_000;
+
+// El resumen de MP solo trae la fecha del último cobro. Hasta este plazo después de
+// un cobro devuelto habla de ese mismo; el siguiente llega al mes.
+const MISMO_COBRO_MS = 20 * 86_400_000;
+
+const COLUMNAS_PLAN = "tier, status, current_period_end, last_payment_at, mp_preapproval_id, metadata, updated_at";
+
+const PLAN = ["tier", "status", "current_period_end", "last_payment_at", "mp_preapproval_id"];
+
+export async function leerPlan(admin, userId) {
+  const { data, error } = await admin
+    .from("users_premium").select(COLUMNAS_PLAN).eq("user_id", userId).maybeSingle();
+  if (error) throw new Error(`leer users_premium: ${error.message}`);
+  return data ?? null;
+}
+
+const sin = (objeto, ...claves) =>
+  Object.fromEntries(Object.entries(objeto || {}).filter(([k]) => !claves.includes(k)));
+const solo = (objeto, claves) =>
+  Object.fromEntries(Object.entries(objeto || {}).filter(([k]) => claves.includes(k)));
+
+// Escribe solo si la fila sigue como se leyó: entre medias pudo entrar un cobro
+// del Hub. Si cambió, lanza; el 500 hace que MP reintente con la fila nueva.
+export async function guardarPlan(admin, userId, fila, cambios) {
+  if (!fila) {
+    const { error } = await admin.from("users_premium").insert({ user_id: userId, ...cambios });
+    if (error) throw new Error(`crear users_premium: ${error.message}`);
+    return;
+  }
+  if (fila.vencida) { // el de encima ya no da acceso (ver planDeMp): este pasa a ser la fila
+    cambios = { ...solo(fila, PLAN), metadata: fila.metadata, ...cambios };
+  } else if (fila.encima) { // plan de MP debajo de otro (ver planDeMp): el de encima no se toca
+    const { metadata = fila.metadata, ...plan } = cambios;
+    const debajo = { ...solo(fila, PLAN), ...plan };
+    cambios = { mp_preapproval_id: debajo.mp_preapproval_id, metadata: {
+      ...sin(fila.encima.metadata, ...CLAVES_MP, "target_tier"), ...solo(metadata, CLAVES_MP),
+      mp_debajo: { ...debajo, metadata: sin(metadata, ...CLAVES_MP) },
+    } };
+    fila = fila.encima;
+  }
+  const { data, error } = await admin.from("users_premium")
+    .update(cambios).eq("user_id", userId).eq("updated_at", fila.updated_at).select("user_id");
+  if (error) throw new Error(`actualizar users_premium: ${error.message}`);
+  if (!data?.length) throw new Error("users_premium cambió mientras se procesaba el aviso");
+}
+
+// Plan del Hub o cortesía: no lo sostiene ninguna suscripción de MP.
+const deOtraVia = (fila) => fila?.metadata?.provider === "wompi-hub" || fila?.metadata?.grant === "comp";
+
+// ¿Esta suscripción de MP es la que da el plan actual?
+export const sostienePlan = (fila, preapprovalId) =>
+  !!fila && fila.tier !== "free" && !!fila.mp_preapproval_id
+  && fila.mp_preapproval_id === String(preapprovalId) && !deOtraVia(fila);
+
+// La fila sobre la que actúa un aviso de `id`. Con un plan de otra vía encima, el de
+// MP que quedó debajo si el aviso es suyo; vencido el de encima, también cuando el de
+// debajo sigue vivo, porque es el que tiene el cliente. Si no, la fila misma. Así la
+// baja, las fechas y los pagos del Hub nunca se leen como de MP.
+// `bajo`: para una suscripción anotada que no es la actual (compra abierta o retirada).
+function planDeMp(fila, id, bajo = false) {
+  if (!deOtraVia(fila)) return fila;
+  const vencida = !planVivo(fila);
+  const actual = fila.mp_preapproval_id;
+  const debajo = actual && fila.metadata.mp_debajo?.mp_preapproval_id === actual ? fila.metadata.mp_debajo : null;
+  const suya = !!id && actual === id;
+  if (!bajo && !suya && !(vencida && planVivo(debajo))) return fila;
+  return {
+    tier: "free", status: "cancelled", current_period_end: null, last_payment_at: null, ...debajo,
+    mp_preapproval_id: actual, metadata: { ...debajo?.metadata, ...solo(fila.metadata, CLAVES_MP) },
+    ...(vencida ? { vencida, updated_at: fila.updated_at } : { encima: fila }),
+  };
+}
+export const planAlDia = (fila) => (planVivo(fila) ? fila : planDeMp(fila, null));
+
+// ¿Queda algo pagado, en la fila o debajo de ella?
+const tieneAlgoPagado = (fila) => planVivo(fila) || planVivo(fila?.metadata?.mp_debajo)
+  || planVivo(fila?.metadata?.hub_debajo && { ...fila.metadata.hub_debajo, metadata: { provider: "wompi-hub" } });
+
+/**
+ * ¿Hay una suscripción del Hub que pueda volver a cobrar? Desde aquí no se cancela.
+ * Con `enPausa` cuenta también la pausada con días pagados: no está cancelada.
+ */
+export async function hubSigueVivo(admin, userId, fila, { enPausa = false } = {}) {
+  if (fila?.metadata?.provider === "wompi-hub" && fila.status === "active" && planVivo(fila)
+      && fila.metadata.grant !== "comp") return true;
+  // Vencida, devuelta, debajo de un plan de Mercado Pago o junto a otra cancelada: lo
+  // dicen los avisos guardados. Sin constancia de la baja, sigue viva.
+  const { data, error } = await admin.rpc("hub_sigue_vivo", { p_user_id: userId, p_en_pausa: enPausa });
+  if (error) throw new Error(`leer la suscripción del Hub: ${error.message}`);
+  return data === true;
+}
+
+export const intentosDe = (m) => {
+  const lista = m?.mp_intentos || [];
+  const p = m?.mp_pendiente;
+  return p?.id && !lista.some((i) => i.id === p.id) ? [...lista, p] : lista;
+};
+export const esperaPrimerPago = (intento) =>
+  Date.now() - Date.parse(intento?.autorizado_en ?? "") < ESPERA_PRIMER_PAGO_MS;
+
+/**
+ * ¿Hay una suscripción de MP que pueda volver a cobrar? Según la fila, sin preguntar a
+ * MP: ante la duda, sí. Un pago abierto que nunca se autorizó no cuenta.
+ */
+export function mpSigueVivo(fila) {
+  const m = fila?.metadata || {};
+  const actual = fila?.mp_preapproval_id;
+  if (Object.values(m.mp_retiradas || {}).some((estado) => estado !== "cancelada")) return true;
+  const intentos = intentosDe(m);
+  if (intentos.some((i) => !i.cancelado && (i.autorizado_en || i.rechazado_en))) return true;
+  if (!actual || m.mp_retiradas?.[actual] || intentos.some((i) => i.id === actual)) return false;
+  const plan = m.provider !== "wompi-hub" ? fila
+    : m.mp_debajo?.mp_preapproval_id === actual ? m.mp_debajo : null;
+  if (!plan) return true;
+  // Sin `baja` anotada, 'cancelled' es una baja de la versión anterior.
+  return plan.status !== "pending" && plan.metadata?.baja !== "cancelacion"
+    && !(plan.status === "cancelled" && !plan.metadata?.baja);
+}
+
+// Cambia (o quita, con intento = null) una compra abierta sin tocar las demás.
+export function conIntento(m, id, intento) {
+  const previo = m?.mp_pendiente?.id === id ? null : m?.mp_pendiente;
+  const lista = [...intentosDe(m).filter((i) => i.id !== id), ...(intento ? [intento] : [])].slice(-20);
+  const pendiente = lista.find(esperaPrimerPago) ?? (intento && !intento.rechazado_en ? intento : previo);
+  return {
+    ...sin(m, "mp_intentos", "mp_pendiente", ...(lista.length ? [] : ["target_tier"])),
+    ...(lista.length ? { mp_intentos: lista } : {}),
+    ...(pendiente ? { mp_pendiente: pendiente } : {}),
+  };
+}
+
+// Otra suscripción va a ocupar mp_preapproval_id: la anterior no se olvida, o
+// seguiría cobrando sin que nadie pueda cancelarla.
+export function conRetirada(m, anterior, nueva, estado) {
+  if (!anterior || anterior === nueva || m?.mp_retiradas?.[anterior] === "cancelada"
+      || intentosDe(m).some((i) => i.id === anterior)) return { ...m };
+  const deBaja = estado === "anterior" && m?.baja === "cancelacion" && m.provider !== "wompi-hub";
+  return { ...m, mp_retiradas: { ...m?.mp_retiradas, [anterior]: deBaja ? "cancelada" : estado } };
+}
+
+// Con un plan vivo de otra suscripción, ¿este pago es una compra que lo reemplaza?
+// true, false o null si no hay cómo saberlo.
+async function esCompraNueva(fila, id, cobro, consultar) {
+  const m = fila.metadata || {};
+  if (m.mp_retiradas?.[id]) return m.mp_retiradas[id] === "desconocida" ? null : false;
+  if (intentosDe(m).some((i) => i.id === id)) return !(m.mp_desde && cobro < new Date(m.mp_desde));
+  if (deOtraVia(fila)) return null;
+  if (!fila.mp_preapproval_id) return true;
+  // La versión anterior perdía el id de una de las dos: se decide con lo que diga MP.
+  if (!consultar) return null;
+  const [esta, actual] = await Promise.all([consultar(id), consultar(fila.mp_preapproval_id)]);
+  if (actual.status === "pending") return true; // la anotada es un pago que nunca se autorizó
+  if (!esta.date_created || !actual.date_created) return null;
+  return new Date(esta.date_created) > new Date(actual.date_created);
+}
+
+/**
+ * Aplica un pago APROBADO: única vía por la que MP da o alarga un plan.
+ * Un pago repetido, devuelto o más viejo que el último no cambia nada. El de una
+ * suscripción que ya no sostiene el plan tampoco: solo la deja anotada.
+ * `consultar(id)` lee una suscripción en MP.
+ */
+async function aplicarPagoAprobado(admin, userId, real, { fecha, tier, preapprovalId, paymentId, consultar }) {
+  const id = preapprovalId ? String(preapprovalId) : null;
+  const cobro = new Date(fecha);
+  const intentos = intentosDe(real?.metadata);
+  // La versión anterior ponía el id del pago abierto sobre el plan vivo.
+  const intentoAntiguo = !intentos.length && !!real?.metadata?.target_tier && real.mp_preapproval_id === id;
+  const intento = !!id && (intentoAntiguo || intentos.some((i) => i.id === id));
+  const anotada = intento || !["desconocida", undefined].includes(real?.metadata?.mp_retiradas?.[id]);
+  // Con un plan del Hub en la fila, todo ocurre en lo de MP que hay debajo. Una compra sí
+  // reemplaza una cortesía.
+  const fila = intento && planVivo(real) && real.metadata?.grant === "comp" ? real : planDeMp(real, id, anotada && real?.metadata?.provider === "wompi-hub");
+  const m = fila?.metadata || {};
+
+  const mismoId = (otro) => !!paymentId && String(otro) === String(paymentId);
+  if (m.mp_devueltos?.some((d) => mismoId(d.id))) return "devuelto";
+  if (mismoId(m.payment_id) && m.mp_status === "approved") return "repetido";
+  const atrasado = !intento && !!fila?.last_payment_at && cobro <= new Date(fila.last_payment_at);
+  if (atrasado && (id ? anotada || fila.mp_preapproval_id === id : !deOtraVia(fila))) return "repetido";
+
+  if (!id && tieneAlgoPagado(fila)) {
+    await anotarSinOrigen(admin, userId, fila, { id: paymentId, fecha: cobro.toISOString(), estado: "approved" });
+    return "sin_origen";
+  }
+
+  const mismaSuscripcion = !id || fila?.mp_preapproval_id === id;
+  if (atrasado || (!mismaSuscripcion && planVivo(fila))) {
+    const compra = atrasado ? null : await esCompraNueva(fila, id, cobro, consultar);
+    if (compra === null) {
+      // No consta de dónde sale: el plan no cambia, pero se ve y se puede cancelar.
+      await anotarSinOrigen(admin, userId, fila, { id: paymentId, sub: id, fecha: cobro.toISOString(), estado: "approved" });
+      return "no_sostiene";
+    }
+    if (!compra) {
+      console.error("[mp-webhook] cobro de una suscripción que no sostiene el plan; revisar si se devuelve:", { user_id: userId, preapproval_id: id, payment_id: paymentId });
+      // El de una suscripción ya reemplazada pagó un plan: queda debajo, por si el de
+      // encima se devuelve, y sobre lo que ya hubiera si es posterior.
+      const previo = planVivo(m.mp_debajo) ? m.mp_debajo : null;
+      const pagado = { tier, status: "cancelled", current_period_end: finPeriodoPagado(cobro).toISOString(), last_payment_at: cobro.toISOString(),
+        mp_preapproval_id: id, metadata: { provider: "mercadopago", mp_status: "approved", payment_id: paymentId, baja: "cancelacion", ...(previo ? { mp_debajo: previo } : {}) } };
+      const guarda = !deOtraVia(fila) && planVivo(pagado) && !(previo && cobro <= new Date(previo.last_payment_at));
+      await guardarPlan(admin, userId, fila, { metadata: {
+        ...conIntento(m, id, null), mp_retiradas: { ...m.mp_retiradas, [id]: "falta" },
+        ...(anotada ? {} : { mp_sin_origen: [...(m.mp_sin_origen || []), { id: String(paymentId), sub: id, fecha: cobro.toISOString(), estado: "approved" }].slice(-20) }),
+        ...(guarda ? { mp_debajo: pagado } : {}),
+      } });
+      return "no_sostiene";
+    }
+  }
+
+  // El último pago puede avisarse después de la baja: alarga lo pagado, pero no la
+  // deshace. A una pausa la levanta solo un pago posterior.
+  const abierta = id ? intentos.find((i) => i.id === id) : null;
+  const bajaPrevia = abierta?.cancelado ? { baja: "cancelacion" }
+    : abierta?.pausado_en && cobro <= new Date(abierta.pausado_en) ? { baja: "pausa", baja_en: abierta.pausado_en } : null;
+  const sigueDeBaja = !!bajaPrevia || (!!id && mismaSuscripcion && !intento && ["cancelled", "past_due"].includes(fila?.status)
+    && (m.baja === "cancelacion" || m.mp_retiradas?.[id] === "cancelada"
+      || (m.baja === "pausa" && cobro <= new Date(m.baja_en))));
+
+  let fin = finPeriodoPagado(cobro);
+  if (planVivo(fila) && !deOtraVia(fila) && fila.current_period_end) { // lo del Hub sigue debajo, con su fecha
+    const pagado = new Date(finPagado(fila).getTime() - 1000);
+    if (pagado > fin) fin = pagado; // no se pierden días ya pagados
+  }
+
+  // Una compra nueva retira todas las demás; se cancelan en cancelarRetiradas.
+  const cambia = intento || !mismaSuscripcion;
+  const compra = intento || (cambia && planVivo(fila));
+  const mp = id ? conIntento(conRetirada(m, fila?.mp_preapproval_id, id, compra ? "falta" : "anterior"), id, null) : { ...m };
+  if (cambia && mp.mp_retiradas) {
+    mp.mp_retiradas = Object.fromEntries(Object.entries(mp.mp_retiradas)
+      .filter(([k, estado]) => k !== id || estado === "falta") // la que cobra y había que cancelar, se cancela igual
+      .map(([k, estado]) => [k, compra && estado !== "cancelada" ? "falta" : estado]));
+  }
+
+  // Lo que ya estaba pagado queda debajo, por si este cobro se devuelve. Al comprar,
+  // la suscripción anterior se cancela: su plan vale solo hasta su fecha.
+  let debajo = cambia && planVivo(fila) && !deOtraVia(fila)
+    ? { ...solo(fila, PLAN), metadata: sin(m, ...CLAVES_MP, "mp_debajo", "hub_debajo", "target_tier") }
+    : planVivo(m.mp_debajo) ? m.mp_debajo : null;
+  if (debajo && compra) debajo = { ...debajo, status: "cancelled", metadata: { ...debajo.metadata, baja: "cancelacion" } };
+
+  await guardarPlan(admin, userId, fila, {
+    ...(tier ? { tier } : {}),
+    status: sigueDeBaja ? "cancelled" : "active",
+    last_payment_at: cobro.toISOString(),
+    current_period_end: fin.toISOString(),
+    ...(id ? { mp_preapproval_id: id } : {}),
+    metadata: {
+      // Fuera lo que describía otro plan: el Hub, una cortesía o el intento.
+      ...sin(mp, "provider", "grant", "source", "hub_evento_id", "hub_periodo", "hub_suscripcion_id", "hub_fecha",
+        "hub_refund_evento_id", "motivo_reembolso", "reembolsado_en", "plan_nombre", "monto_cop", "mp_debajo",
+        "target_tier", "payment_id", ...(sigueDeBaja && !bajaPrevia ? [] : ["baja", "baja_en"])),
+      provider: "mercadopago", last_event: "payment", mp_status: "approved",
+      ...(paymentId ? { payment_id: paymentId } : {}),
+      ...(sigueDeBaja ? bajaPrevia || { baja: m.baja || "cancelacion" } : {}),
+      ...(debajo ? { mp_debajo: debajo } : {}),
+      ...(cambia ? { mp_desde: cobro.toISOString() } : {}),
+      // Sin fecha de compra vale la del pago anterior, y se fija aquí.
+      ...(!cambia && !m.mp_desde && planVivo(fila) && fila.last_payment_at
+        ? { mp_desde: new Date(fila.last_payment_at).toISOString() } : {}),
+    },
+  });
+  return "aplicado";
+}
+
+// Un cobro sin suscripción, o de una que no estaba anotada (`sub`): no toca lo que el
+// cliente tiene. La suscripción queda como 'desconocida' para poder cancelarla.
+async function anotarSinOrigen(admin, userId, fila, cobro) {
+  const m = fila.metadata || {};
+  const previos = m.mp_sin_origen || [];
+  const nota = { ...cobro, id: String(cobro.id) };
+  if (previos.some((c) => c.id === nota.id && c.estado === nota.estado)) return;
+  console.error("[mp-webhook] cobro sin origen conocido; el plan no cambia, revisar a mano:", { user_id: userId, payment_id: nota.id, preapproval_id: nota.sub, estado: nota.estado });
+  await guardarPlan(admin, userId, fila, { metadata: { ...m, mp_sin_origen: [...previos, nota].slice(-20),
+    ...(nota.sub ? { mp_retiradas: { ...m.mp_retiradas, [nota.sub]: "desconocida" } } : {}) } });
+}
+
+// Por id, o por fecha si el pago se conoció por el resumen de la suscripción.
+const esElPagoDe = (plan, payment) => (plan.metadata?.payment_id != null
+  ? String(plan.metadata.payment_id) === String(payment.id)
+  : !!payment.date_approved && !!plan.last_payment_at
+    && Math.abs(new Date(payment.date_approved) - new Date(plan.last_payment_at)) < 86_400_000);
+
+// Quita de lo guardado debajo el plan cuyo pago se devolvió: ya no hay qué restaurar.
+function sinDevuelto(m, id, payment) {
+  const d = m.mp_debajo;
+  if (!d) return m;
+  if ((!id || d.mp_preapproval_id === id) && esElPagoDe(d, payment)) {
+    return { ...sin(m, "mp_debajo"), ...(d.metadata?.mp_debajo ? { mp_debajo: d.metadata.mp_debajo } : {}) };
+  }
+  const interior = sinDevuelto(d.metadata || {}, id, payment);
+  return interior === d.metadata || !d.metadata ? m : { ...m, mp_debajo: { ...d, metadata: interior } };
+}
+
+/** Pago no aprobado: mora o devolución, solo si es del plan actual. */
+async function aplicarPagoFallido(admin, userId, real, { payment, preapprovalId, tier, consultar }) {
+  if (!real) return;
+  const id = preapprovalId ? String(preapprovalId) : null;
+  const devuelto = ["refunded", "charged_back"].includes(payment.status);
+  let intento = intentosDe(real.metadata).find((i) => i.id === id);
+
+  // La devolución llegó antes que la aprobación: primero cuenta la compra (y retira la
+  // suscripción anterior) y después se devuelve, como si hubieran llegado en orden.
+  if (devuelto && intento && !real.metadata.mp_devueltos?.some((d) => String(d.id) === String(payment.id))) {
+    await aplicarPagoAprobado(admin, userId, real, {
+      fecha: payment.date_approved || payment.date_created || new Date().toISOString(),
+      tier: tier ?? intento.tier, preapprovalId, paymentId: payment.id, consultar,
+    });
+    real = await leerPlan(admin, userId);
+    intento = undefined;
+  }
+
+  // Todavía puede aprobarse: ni mora ni otra compra mientras tanto.
+  if (["pending", "in_process", "authorized"].includes(payment.status)) {
+    if (intento && !intento.autorizado_en && !intento.cancelado) {
+      await guardarPlan(admin, userId, real, { metadata: conIntento(real.metadata, id, { ...sin(intento, "rechazado_en"), autorizado_en: new Date().toISOString() }) });
+    }
+    return;
+  }
+
+  const fila = intento ? real : planDeMp(real, id);
+  const original = fila.metadata || {};
+  let m = original;
+  // Un cobro devuelto se anota siempre, sostenga o no el plan.
+  if (devuelto && !m.mp_devueltos?.some((d) => String(d.id) === String(payment.id))) {
+    m = { ...m, mp_devueltos: [...(m.mp_devueltos || []),
+      { id: String(payment.id), sub: id, fecha: payment.date_approved || payment.date_created || new Date().toISOString() }].slice(-20) };
+  }
+  if (devuelto) m = sinDevuelto(m, id, payment);
+  const anotar = async () => { if (m !== original) await guardarPlan(admin, userId, fila, { metadata: m }); };
+
+  if (!sostienePlan(fila, id ?? fila.mp_preapproval_id)) {
+    // Primer pago de una compra nueva rechazado: deja de esperarse y se puede
+    // reintentar. La compra sigue anotada: MP puede volver a cobrarla.
+    if (intento && !intento.rechazado_en && ["rejected", "cancelled"].includes(payment.status)) {
+      m = conIntento(m, id, { ...sin(intento, "autorizado_en"), rechazado_en: new Date().toISOString() });
+    }
+    return anotar();
+  }
+
+  const mismoPago = esElPagoDe(fila, payment);
+  // Sin saber de qué suscripción es, solo cuenta si es justo el pago anotado.
+  if (!id && !(mismoPago && m.payment_id != null)) {
+    return anotarSinOrigen(admin, userId, { ...fila, metadata: m }, { id: payment.id, fecha: payment.date_created || new Date().toISOString(), estado: payment.status });
+  }
+  const fecha = new Date(payment.date_created || Date.now());
+  if (!mismoPago && fila.last_payment_at && fecha < new Date(fila.last_payment_at)) return anotar(); // ya superado
+  // De baja o en pausa conserva lo pagado, salvo que se devuelva ese mismo pago.
+  if (fila.status !== "active" && !mismoPago) return anotar();
+
+  await guardarPlan(admin, userId, fila, {
+    status: "past_due",
+    metadata: { ...m, last_event: "payment", mp_status: payment.status, mp_pago_fallido: payment.id },
+  });
+}
+
+/** Autorización, pausa o baja de una suscripción de MP. Nunca crea ni alarga fechas. */
+export async function aplicarPreapproval(admin, userId, tier, pa) {
+  const id = String(pa.id);
+  const estado = mapStatus(pa.status);
+  const pausada = estado === "past_due"; // así llama mapStatus a 'paused'
+  const leer = async () => {
+    const real = await leerPlan(admin, userId);
+    const intento = intentosDe(real?.metadata).find((i) => i.id === id);
+    return { real, intento, fila: intento && planVivo(real) ? real : planDeMp(real, id) };
+  };
+  let { real, fila, intento } = await leer();
+
+  // MP resume aquí lo que ya cobró. Si hay un cobro más nuevo que el que tenemos
+  // (su aviso se perdió o aún no llega), cuenta como lo que es: un pago aprobado.
+  const ultimoCobro = pa.summarized?.last_charged_date;
+  const devuelto = fila?.metadata?.mp_devueltos?.some((d) =>
+    (!d.sub || d.sub === id) && new Date(ultimoCobro) - new Date(d.fecha) < MISMO_COBRO_MS);
+  if (ultimoCobro && !devuelto && Number(pa.summarized?.charged_quantity ?? 1) > 0
+      && (!fila || fila.mp_preapproval_id === id || intento)
+      && fila?.metadata?.grant !== "comp"
+      && (intento || fila?.status !== "past_due") // en mora no basta el resumen: que llegue el pago
+      && (intento || !fila?.last_payment_at || new Date(ultimoCobro) > new Date(fila.last_payment_at))) {
+    await aplicarPagoAprobado(admin, userId, real, { fecha: ultimoCobro, tier, preapprovalId: id });
+    ({ real, fila, intento } = await leer());
+  }
+
+  const m = fila?.metadata || {};
+  const base = { ...m, mp_preapproval_status: pa.status };
+
+  if (sostienePlan(fila, id)) {
+    if (estado === "active") {
+      // Vuelve de una pausa con días pagados. Vencida, espera un pago; de baja o
+      // en mora, no cambia.
+      if (fila.status === "cancelled" && m.baja === "pausa" && planVivo(fila)) {
+        await guardarPlan(admin, userId, fila, { status: "active", metadata: sin(base, "baja", "baja_en") });
+      }
+      return;
+    }
+    if (!pausada && estado !== "cancelled") return;
+    if (fila.status === "past_due") {
+      // Sin acceso en ambos casos. De baja además deja de figurar con ese plan,
+      // para que pueda comprarlo otra vez.
+      if (!pausada) await guardarPlan(admin, userId, fila, { tier: "free", status: "cancelled", metadata: { ...base, baja: "cancelacion" } });
+      return;
+    }
+    if (fila.status !== "active" && !(fila.status === "cancelled" && !pausada && m.baja !== "cancelacion")) return;
+    // Un checkout abandonado que la versión anterior anotó encima del plan vivo:
+    // MP nunca le cobró, así que no es lo que sostiene el plan.
+    if (pa.summarized && !pa.summarized.last_charged_date && Number(pa.summarized.charged_quantity ?? 0) === 0 && m.target_tier) return;
+
+    const fin = fila.current_period_end ?? (fila.last_payment_at ? finPeriodoPagado(fila.last_payment_at).toISOString() : null);
+    await guardarPlan(admin, userId, fila, {
+      status: "cancelled",
+      current_period_end: fin,
+      metadata: { ...base, baja: pausada ? "pausa" : "cancelacion", baja_en: new Date().toISOString() },
+    });
+    return;
+  }
+
+  // De la suscripción que hay debajo de otra vía no se guardó el plan: solo se anota
+  // que ya no cobra.
+  if (!intento && fila !== real && fila.mp_preapproval_id === id) {
+    if (estado === "cancelled" && m.mp_retiradas?.[id] !== "cancelada") {
+      await guardarPlan(admin, userId, real, { metadata: { ...real.metadata, mp_retiradas: { ...m.mp_retiradas, [id]: "cancelada" } } });
+    }
+    return;
+  }
+
+  // No sostiene el plan: una compra a medias, o una suscripción vieja o ajena.
+  if (fila?.encima || (fila && !intento && (planVivo(fila) || fila.mp_preapproval_id !== id))) return;
+
+  if (estado === "active") {
+    // Autorizó y falta el primer pago: el acceso llega con él, no antes.
+    const ahora = new Date().toISOString();
+    const autorizado = conIntento(base, id, {
+      ...sin(intento, "pausado_en"), id, tier, creado_en: intento?.creado_en ?? ahora,
+      ...(intento?.rechazado_en ? {} : { autorizado_en: intento?.autorizado_en ?? ahora }),
+    });
+    await guardarPlan(admin, userId, fila, planVivo(fila)
+      ? { metadata: autorizado }
+      : { tier: "free", status: "pending", mp_preapproval_id: id, mp_payer_email: pa.payer_email || null, metadata: conRetirada(autorizado, fila?.mp_preapproval_id, id, "anterior") });
+  } else if (estado === "cancelled" || pausada) {
+    if (!fila) return;
+    await guardarPlan(admin, userId, fila, {
+      ...(!planVivo(fila) && fila.status === "pending" && fila.mp_preapproval_id === id ? { status: "cancelled" } : {}),
+      metadata: conIntento(pausada ? base : sin(base, "target_tier"), id, intento
+        ? { ...sin(intento, "autorizado_en"), rechazado_en: new Date().toISOString(), ...(pausada ? { pausado_en: new Date().toISOString() } : { cancelado: true }) } : null),
+    });
+  } else if (!fila) {
+    await guardarPlan(admin, userId, null, { tier: "free", status: "pending", mp_preapproval_id: id, mp_payer_email: pa.payer_email || null, metadata: base });
+  }
+}
+
+/**
+ * Cancela en MP las suscripciones que otra compra reemplazó. Las que no se pueden
+ * siguen anotadas como 'falta' y lanza: el 500 hace que MP repita el aviso.
+ */
+async function cancelarRetiradas(admin, userId, token) {
+  const fila = await leerPlan(admin, userId);
+  const retiradas = fila?.metadata?.mp_retiradas || {};
+  const faltan = Object.keys(retiradas).filter((id) => retiradas[id] === "falta");
+  if (!faltan.length) return;
+
+  const fallos = [];
+  let m = fila.metadata;
+  const resultados = await Promise.all(faltan.map((id) => cancelarPreapproval(id, token).catch((error) => ({ error }))));
+  resultados.forEach(({ estado, pa, existia, error }, i) => {
+    const id = faltan[i];
+    if (error) return fallos.push(`${id} (${error.message})`);
+    if (existia === false) console.warn("[mp-webhook] MP no conoce la suscripción a cancelar:", id);
+    if (estado === "cancelada") m = { ...m, mp_retiradas: { ...m.mp_retiradas, [id]: "cancelada" } };
+    // Nunca se autorizó: vuelve a ser una compra abierta.
+    else m = { ...m, mp_retiradas: sin(m.mp_retiradas, id), mp_intentos: [...intentosDe(m), { id, tier: parseExternalReference(pa.external_reference).tier }] };
+  });
+  if (m !== fila.metadata) await guardarPlan(admin, userId, fila, { metadata: m });
+  if (fallos.length) throw new Error(`suscripciones de MP sin cancelar: ${fallos.join(", ")}`);
 }
 
 // Parsea el external_reference que w-planner codifica en MP.
@@ -287,30 +833,10 @@ export default async function handler(req, res) {
         return res.status(200).json({ ok: true, info: "no external_reference" });
       }
       const status = mapStatus(pa.status);
-      const targetTier = tier && status === "active" ? tier : "free";
 
-      const period = pa.auto_recurring || {};
-      const update = {
-        user_id: userId,
-        tier: targetTier,
-        status,
-        mp_preapproval_id: String(pa.id),
-        mp_payer_email: pa.payer_email || null,
-        metadata: { last_event: "preapproval", mp_status: pa.status, mp_init_point: pa.init_point },
-      };
-      if (period?.last_charged_date) update.last_payment_at = period.last_charged_date;
-      if (period?.next_charged_date) update.current_period_end = period.next_charged_date;
-      if (pa.date_created)           update.current_period_start = pa.date_created;
-
-      // #2 — Chequear el error del upsert de users_premium.
-      // Antes se ignoraba silenciosamente; si falla, el usuario pagó pero no
-      // tiene premium. Devolver 500 para que MP reintente; NO marcar 'processed'
-      // (el evento queda en 'processing' para el próximo intento).
-      const { error: paUpsertErr } = await admin.from("users_premium").upsert(update, { onConflict: "user_id" });
-      if (paUpsertErr) {
-        console.error("[mp-webhook] upsert users_premium (preapproval) falló:", paUpsertErr.message);
-        return res.status(500).json({ error: "internal error" });
-      }
+      // Si falla, lanza: 500 para que MP reintente, sin marcar 'processed'.
+      await aplicarPreapproval(admin, userId, tier, pa);
+      await cancelarRetiradas(admin, userId, mpToken);
 
       // NO se notifica al hub aquí. El preapproval es la "autorización" del usuario
       // para el cobro, no un pago efectivo. Notificar aquí y también en
@@ -324,10 +850,18 @@ export default async function handler(req, res) {
     }
 
     if (type === "subscription_authorized_payment" || type === "payment") {
-      const payment = await fetchPayment(dataId, mpToken);
+      const payment = type === "payment"
+        ? await fetchPayment(dataId, mpToken)
+        : await fetchPagoDeFactura(dataId, mpToken);
+      if (!payment) {
+        await markProcessed();
+        return res.status(200).json({ ok: true, info: "invoice without payment yet" });
+      }
       // El payment puede venir asociado a un preapproval via payment.metadata.preapproval_id
-      // o payment.preapproval_id según versión de la API.
-      const preapprovalId = payment?.preapproval_id || payment?.metadata?.preapproval_id;
+      // o payment.preapproval_id según versión de la API; el aviso `payment` lo trae en
+      // point_of_interaction.transaction_data.subscription_id.
+      const preapprovalId = payment?.preapproval_id || payment?.metadata?.preapproval_id
+        || payment?.point_of_interaction?.transaction_data?.subscription_id;
       const externalRef = payment?.external_reference;
       let userId = null;
       let tier = null;
@@ -359,27 +893,16 @@ export default async function handler(req, res) {
         return res.status(200).json({ ok: true, info: "no user resolvable" });
       }
 
-      const update = {
-        user_id: userId,
-        last_payment_at: payment.date_approved || payment.date_created || new Date().toISOString(),
-        status: payment.status === "approved" ? "active" : "past_due",
-        metadata: { last_event: "payment", payment_id: payment.id, mp_status: payment.status },
-      };
-      // B-4: el cobro recurrente debe FIJAR el tier pagado. Antes este upsert solo
-      // tocaba status, así que si el evento de payment llegaba antes (o sin) el de
-      // preapproval-activo, el usuario pagaba y quedaba en 'free'. Solo promovemos
-      // el tier en pagos aprobados y con tier resoluble del external_reference; en
-      // past_due no tocamos el tier (el trigger de tableros ya limita por status,
-      // y MP puede reintentar el cobro).
-      if (payment.status === "approved" && tier) {
-        update.tier = tier;
-      }
-      // #2 — Chequear el error del upsert de users_premium (rama payment).
-      // Si falla: 500 para que MP reintente; NO marcar 'processed'.
-      const { error: payUpsertErr } = await admin.from("users_premium").upsert(update, { onConflict: "user_id" });
-      if (payUpsertErr) {
-        console.error("[mp-webhook] upsert users_premium (payment) falló:", payUpsertErr.message);
-        return res.status(500).json({ error: "internal error" });
+      // Si algo falla, lanza: 500 para que MP reintente, sin marcar 'processed'.
+      const fila = await leerPlan(admin, userId);
+      if (payment.status === "approved") {
+        await aplicarPagoAprobado(admin, userId, fila, {
+          fecha: payment.date_approved || payment.date_created || new Date().toISOString(),
+          tier, preapprovalId, paymentId: payment.id,
+          consultar: (id) => fetchPreapproval(id, mpToken),
+        });
+      } else {
+        await aplicarPagoFallido(admin, userId, fila, { payment, preapprovalId, tier, consultar: (id) => fetchPreapproval(id, mpToken) });
       }
 
       // ── Notificación al hub (cobro recurrente) — H-048 outbox ───────────
@@ -516,6 +1039,10 @@ export default async function handler(req, res) {
           } // cierre else (payerEmail no vacío)
         } // cierre else (montos válidos — !montos === false)
       }
+
+      // Al final, para que un fallo aquí no deje sin avisar el pago al hub. También
+      // con un pago repetido: es como MP reintenta la cancelación que faltó.
+      await cancelarRetiradas(admin, userId, mpToken);
 
       await markProcessed();
       return res.status(200).json({ ok: true, processed: "payment", user: userId });

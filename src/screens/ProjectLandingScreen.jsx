@@ -1,9 +1,11 @@
-import { useState, useEffect, lazy, Suspense } from "react";
+import { useState, useEffect, useRef, lazy, Suspense } from "react";
 import { supabase } from '../supabaseClient';
 import { DEFAULT_DIMENSIONS } from '../lib/aporte';
 import { joinProjectByCode } from '../lib/joinProject';
+import { tomarSesion } from '../lib/sesion';
 import PlansLauncher from '../features/billing/PlansLauncher';
 
+const PremiumPanel = lazy(() => import('../features/config/PremiumPanel'));
 const ConsolidatedDashboard = lazy(() => import('../features/dashboard/ConsolidatedDashboard'));
 
 // ─── ProjectLandingScreen ──────────────────────────────────
@@ -35,10 +37,18 @@ export default function ProjectLandingScreen({ onProjectLoaded, authUser = null,
   const [capacity, setCapacity] = useState(null); // límite de tableros por plan (user_ia_capacity)
   const [ownerNames, setOwnerNames] = useState({}); // { projectId: nombre del owner que invitó }
   const [showConsolidated, setShowConsolidated] = useState(false); // dashboard del dueño
+  const [verPlan, setVerPlan] = useState(false);
   const [deletingProject, setDeletingProject] = useState(null); // project being confirmed for deletion
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [deletingBusy, setDeletingBusy] = useState(false);
   const DELETE_CONFIRM_PHRASE = 'Borrar Proyecto';
+  // false si la cuenta cambió a mitad (App se monta de nuevo): lo que pidió la anterior no
+  // se crea con la sesión de quien entró ni le cambia el tablero guardado.
+  const montadoRef = useRef(false);
+  useEffect(() => {
+    montadoRef.current = true;
+    return () => { montadoRef.current = false; };
+  }, []);
 
   useEffect(() => {
     supabase.from('project_templates').select('*').then(({ data }) => { if (data) setTemplates(data); });
@@ -83,6 +93,7 @@ export default function ProjectLandingScreen({ onProjectLoaded, authUser = null,
   useEffect(() => {
     if (!authUser) return;
     const loadMyProjects = async () => {
+      const sigue = tomarSesion();
       setLoadingProjects(true);
       const seen = new Set();
       const all = [];
@@ -109,7 +120,7 @@ export default function ProjectLandingScreen({ onProjectLoaded, authUser = null,
           // y UPDATE al dueño, así que para un invitado esto fallaba siempre en
           // silencio. Se incluye user_id: sin él la fila queda sin vincular al
           // usuario y my_role_in_project() no resuelve su rol.
-          if (p.owner_id === authUser.id) {
+          if (p.owner_id === authUser.id && sigue()) {
             const { error: memberErr } = await supabase.from('project_members').upsert(
               { project_id: p.id, email: authUser.email, name: authUser.user_metadata?.full_name || authUser.email, user_id: authUser.id },
               { onConflict: 'project_id,email' }
@@ -195,7 +206,9 @@ export default function ProjectLandingScreen({ onProjectLoaded, authUser = null,
       return;
     }
     setCreating(true); setErr("");
+    const sigue = tomarSesion();
     const session = await getSessionUserOrFail();
+    if (!montadoRef.current || !sigue()) return;
     if (session.error) { setErr(session.error); setCreating(false); return; }
     const ownerId = session.user.id;
     const config = {
@@ -213,6 +226,9 @@ export default function ProjectLandingScreen({ onProjectLoaded, authUser = null,
       p_description: projDesc.trim(),
       p_config: config,
     });
+    // Si ya entró otra cuenta, no se escribe nada más. El tablero creado queda completo para
+    // su dueño: la función lo registra como miembro en la misma transacción.
+    if (!sigue()) return;
     if (!rpc.error && rpc.data) {
       data = rpc.data;
     } else if (rpc.error?.code === '42883' || /function .* does not exist/i.test(rpc.error?.message || '')) {
@@ -256,6 +272,7 @@ export default function ProjectLandingScreen({ onProjectLoaded, authUser = null,
       setCreating(false);
       return;
     }
+    if (!sigue()) return;
     // Si esta fila no se graba, el dueño no consta como miembro y la RLS le
     // cierra su propio tablero recién creado. No puede fallar en silencio.
     const { error: memberErr } = await supabase.from('project_members').upsert(
@@ -268,6 +285,7 @@ export default function ProjectLandingScreen({ onProjectLoaded, authUser = null,
       setCreating(false);
       return;
     }
+    if (!montadoRef.current) return;
     localStorage.setItem('pp_project_id', String(data.id));
     onProjectLoaded(data, { justCreated: true });
   };
@@ -280,34 +298,30 @@ export default function ProjectLandingScreen({ onProjectLoaded, authUser = null,
       return;
     }
     setTplCreating(true); setErr("");
+    const sigue = tomarSesion();
     const session = await getSessionUserOrFail();
+    if (!montadoRef.current || !sigue()) return;
     if (session.error) { setErr(session.error); setTplCreating(false); return; }
-    const ownerId = session.user.id;
     const tpl = selectedTemplate;
     const config = {
       pin: tplPin,
       dimensions: tpl.config?.dimensions || DEFAULT_DIMENSIONS,
     };
-    const { data: proj, error } = await supabase.from('projects').insert({ name: tpl.name, description: tpl.description, config, owner_id: ownerId }).select().single();
+    // Igual que el alta normal: la función toma el dueño del token y lo registra
+    // como miembro en la misma transacción.
+    const { data: proj, error } = await supabase.rpc('create_project_secure', {
+      p_name: tpl.name,
+      p_description: tpl.description,
+      p_config: config,
+    });
+    if (!sigue()) return; // el tablero existe para su dueño, sin el contenido de ejemplo
     if (error || !proj) {
-      console.error('[createFromTemplate] insert error:', error);
+      console.error('[createFromTemplate] create_project_secure:', error);
       const msg = error?.message || 'desconocido';
       const isRls = error?.code === '42501' || /row-level security/i.test(msg);
       setErr(isRls
         ? 'Tu sesión no coincide con el dueño esperado. Cierra sesión y vuelve a entrar.'
         : 'Error creando proyecto: ' + msg);
-      setTplCreating(false);
-      return;
-    }
-    // Si esta fila no se graba, el dueño no consta como miembro y la RLS le
-    // cierra su propio tablero recién creado. No puede fallar en silencio.
-    const { error: memberErr } = await supabase.from('project_members').upsert(
-      { project_id: proj.id, email: session.user.email, name: session.user.user_metadata?.full_name || session.user.email, user_id: ownerId },
-      { onConflict: 'project_id,email' }
-    );
-    if (memberErr) {
-      console.error('[createFromTemplate] no se pudo registrar al dueño como miembro', memberErr);
-      setErr('El tablero se creó, pero no pudimos registrarte como miembro: ' + memberErr.message);
       setTplCreating(false);
       return;
     }
@@ -332,11 +346,12 @@ export default function ProjectLandingScreen({ onProjectLoaded, authUser = null,
       if (tasksErr) { console.error('[createFromTemplate] tareas de ejemplo', tasksErr); avisos.push('las tareas de ejemplo'); }
     }
     const inds = Array.isArray(tpl.indicators) ? tpl.indicators : [];
-    if (inds.length) {
+    if (inds.length && sigue()) {
       const { error: indErr } = await supabase.from('indicators').insert(inds.map((name) => ({ name, project_id: proj.id })));
       if (indErr) { console.error('[createFromTemplate] indicadores de ejemplo', indErr); avisos.push('los indicadores de ejemplo'); }
     }
     if (avisos.length) setErr(`El tablero se creó, pero no se pudieron añadir ${avisos.join(' ni ')}.`);
+    if (!montadoRef.current) return;
     localStorage.setItem('pp_project_id', String(proj.id));
     onProjectLoaded(proj, { justCreated: true });
   };
@@ -347,6 +362,7 @@ export default function ProjectLandingScreen({ onProjectLoaded, authUser = null,
     setJoining(true); setErr("");
     const { project, error } = await joinProjectByCode(code, authUser);
     if (!project) { setErr(error || "Código inválido o proyecto no encontrado."); setJoining(false); return; }
+    if (!montadoRef.current) return;
     localStorage.setItem('pp_project_id', String(project.id));
     onProjectLoaded(project);
   };
@@ -436,7 +452,15 @@ export default function ProjectLandingScreen({ onProjectLoaded, authUser = null,
         {/* Compra de plan visible antes de crear un tablero */}
         {authUser && (
           <div style={{ maxWidth: 460, margin: '0 auto 18px' }}>
-            <PlansLauncher variant="landing" />
+            <PlansLauncher variant="landing" cuenta={authUser.id} />
+            {/* Quien paga y no tiene tablero propio no llega a Configuración: aquí cancela. */}
+            <div style={{ textAlign: 'center' }}>
+              <button type="button" aria-expanded={verPlan} onClick={() => setVerPlan((v) => !v)}
+                style={{ background: 'transparent', color: 'rgba(255,255,255,0.8)', border: 'none', padding: '10px 6px', minHeight: 44, cursor: 'pointer', fontSize: 13, fontWeight: 600, fontFamily: 'inherit', textDecoration: 'underline' }}>Ver o cancelar mi plan</button>
+            </div>
+            {verPlan && (
+              <Suspense fallback={<div style={{ textAlign: 'center', fontSize: 13, color: 'rgba(255,255,255,0.75)' }}>Cargando…</div>}><PremiumPanel /></Suspense>
+            )}
           </div>
         )}
 

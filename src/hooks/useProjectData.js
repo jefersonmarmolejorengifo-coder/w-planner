@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { supabase } from "../supabaseClient";
 import { dbToTask } from "../lib/taskMapping";
+import { tomarSesion } from "../lib/sesion";
 import { useProjectConfig } from "./useProjectConfig";
 import { useTaskFieldDefs } from "./useTaskFieldDefs";
 import { useTasks } from "./useTasks";
@@ -22,6 +23,14 @@ export function useProjectData({ activeUser, setActiveUser }) {
   const projectRef = useRef(null);
   const authUserRef = useRef(null);
   const huboCorteRef = useRef(false);
+  // Turno de la última carga pedida. Lo que llegue de una anterior, o con la sesión ya
+  // cerrada (App monta este hook de nuevo por cada sesión), se descarta.
+  const turnoRef = useRef(0);
+  const montadoRef = useRef(false);
+  useEffect(() => {
+    montadoRef.current = true;
+    return () => { montadoRef.current = false; };
+  }, []);
   const [project, setProject] = useState(null);
   const [currentUserId, setCurrentUserId] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -49,6 +58,11 @@ export function useProjectData({ activeUser, setActiveUser }) {
   } = useTasks({ projectId, dimensions, hasCustomFieldsSchema, activeUser, taskFieldDefs });
 
   const loadAllForProject = async (pid, proj, authUser = null) => {
+    if (!montadoRef.current) return;
+    turnoRef.current += 1;
+    const mio = turnoRef.current;
+    const sigue = tomarSesion();
+    const vigente = () => sigue() && montadoRef.current && mio === turnoRef.current;
     projectRef.current = proj || projectRef.current;
     authUserRef.current = authUser || authUserRef.current;
     setLoading(true);
@@ -88,6 +102,7 @@ export function useProjectData({ activeUser, setActiveUser }) {
           ? supabase.from('task_field_defs').select('*').eq('project_id', pid).is('deleted_at', null).order('position', { ascending: true }).order('id', { ascending: true })
           : Promise.resolve({ data: [], error: null }),
       ]);
+      if (!vigente()) return;
 
       // Un fallo parcial de carga tiene que verse. No abortamos —lo que sí
       // llegó es utilizable— pero deja de ser invisible.
@@ -122,6 +137,7 @@ export function useProjectData({ activeUser, setActiveUser }) {
         if (okrsData.length) {
           const okrIds = okrsData.map(o => o.id);
           const { data: krsData } = await supabase.from('key_results').select('*').in('okr_id', okrIds).order('id');
+          if (!vigente()) return;
           if (krsData) {
             // Enriquece cada KR con las fechas de su OKR padre para que los
             // formularios puedan filtrar por rango sin pedir okrs como prop.
@@ -165,6 +181,7 @@ export function useProjectData({ activeUser, setActiveUser }) {
           .insert({ name: 'Usuario', is_super_user: true, project_id: pid })
           .select()
           .single();
+        if (!vigente()) return;
         // Solo el dueño puede crear fichas sin auth_user_id (policy
         // participants_owner_all); para un invitado esto se deniega y es
         // esperado, porque justo debajo se crea su ficha propia.
@@ -188,12 +205,14 @@ export function useProjectData({ activeUser, setActiveUser }) {
             name: userName, is_super_user: isOwner, project_id: pid,
             auth_user_id: authUser.id, email: authUser.email
           }).select().single();
+          if (!vigente()) return;
           if (createErr) {
             console.error('[loadAllForProject] no se pudo registrar al usuario como participante; se queda sin usuario activo (sin historial ni sello de autor):', createErr);
             // 23505: otra pestaña ganó la carrera. La ficha existe: se relee.
             if (createErr.code === '23505') {
               const { data: existente } = await supabase.from('participants')
                 .select('*').eq('project_id', pid).eq('auth_user_id', authUser.id).maybeSingle();
+              if (!vigente()) return;
               if (existente) part = existente;
             }
           }
@@ -208,6 +227,7 @@ export function useProjectData({ activeUser, setActiveUser }) {
         }
       }
     } catch (err) {
+      if (!vigente()) return;
       console.error('Error cargando datos:', err);
     }
     setLoading(false);

@@ -1,5 +1,9 @@
 # Setup Mercado Pago — Sistema premium
 
+> Mercado Pago es el **respaldo**: por defecto se cobra por Wompi vía el Hub. Para pasar a MP,
+> `VITE_WOMPI_CHECKOUT_ENABLED=false` y redesplegar; para volver, quitarla (o `true`) y redesplegar.
+> Los webhooks y la cancelación de MP siguen activos en ambos casos.
+
 Guía paso a paso para activar las suscripciones recurrentes después de aplicar la migración 016.
 
 ## 1. Cuenta y credenciales
@@ -78,7 +82,7 @@ Una vez el usuario tiene plan Pro activo:
 Estos 3 endpoints verifican `user_can_use_ia_on_project` antes de gastar tokens:
 
 - `POST /api/generate-report`        (Reporte Semanal PO — Opus 4.7)
-- `POST /api/generate-scrum-report`  (Reporte Scrum bi-días — Gemini Flash)
+- `POST /api/generate-scrum-report`  (Reporte Scrum bi-días — Haiku 5.5)
 - `POST /api/generate-monthly-report` (Reporte Mensual Equipo — Sonnet 4.6)
 
 Si la verificación falla, devuelven 402 con mensaje explicativo.

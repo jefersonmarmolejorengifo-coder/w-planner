@@ -1,4 +1,5 @@
 import { supabase } from '../supabaseClient';
+import { tomarSesion } from './sesion';
 
 // Une al usuario autenticado a un proyecto usando su código de invitación.
 //
@@ -28,6 +29,7 @@ export const joinProjectByCode = async (code, user) => {
   const inviteCode = String(code || '').trim();
   if (!inviteCode) return { project: null, error: 'Ingresa el código de invitación.' };
 
+  const sigue = tomarSesion();
   const { data: joined, error: rpcError } = await supabase.rpc(
     'join_project_by_invite_code',
     { invite_code_input: inviteCode }
@@ -72,6 +74,7 @@ export const joinProjectByCode = async (code, user) => {
     };
   }
 
+  if (!sigue()) return { project: null, error: null }; // ya entró otra cuenta
   if (user) {
     const { error: memberError } = await supabase.from('project_members').upsert(
       {

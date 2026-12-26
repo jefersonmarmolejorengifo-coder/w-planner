@@ -466,7 +466,8 @@ describe("hub.js — receptor cable Hub→w-planner", () => {
 
   // ── Test 7: Evento no manejado → 200 skipped ────────────────────────────────
   it("(7) evento distinto de suscripcion.cobrada → 200 skipped (forward-compat)", async () => {
-    const payload = buildPayload({ evento: "suscripcion.cancelada" });
+    // cancelada ya se procesa (contrato B, punto 4): el caso usa un evento que sigue sin manejarse.
+    const payload = buildPayload({ evento: "suscripcion.otra" });
     const rawBody = JSON.stringify(payload);
     const headers = buildHeaders(rawBody);
 
@@ -675,7 +676,7 @@ describe("hub.js — receptor cable Hub→w-planner", () => {
       {
         hub_reclamar_evento:         { data: "claimed", error: null },
         get_user_id_by_email:        { data: VALID_USER_ID, error: null },
-        hub_marcar_evento_procesado: (args) => {
+        hub_marcar_evento_procesado: () => {
           rpcOrder.push("marked");
           return { data: null, error: null };
         },

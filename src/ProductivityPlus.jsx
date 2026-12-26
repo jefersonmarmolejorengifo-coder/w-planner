@@ -8,9 +8,12 @@ import { supabase } from './supabaseClient';
 import { STATUS_COLORS, STATUS_LIGHT, ESTADOS, DEFAULT_TASK_TYPES } from './constants';
 import { CustomFieldsRenderer } from './lib/CustomFieldsRenderer';
 import { joinProjectByCode } from './lib/joinProject';
+import { leerAceptacion } from './lib/aceptacion';
+import { terminarSesion, tomarSesion } from './lib/sesion';
 
 // Pantallas extraídas a src/screens/ (refactor H-002 fase E).
 import AuthScreen from './screens/AuthScreen';
+import AceptacionScreen from './screens/AceptacionScreen';
 import UserSelectScreen from './screens/UserSelectScreen';
 import IntroScreen from './screens/IntroScreen';
 import ProjectLandingScreen from './screens/ProjectLandingScreen';
@@ -37,6 +40,8 @@ const GanttTab = lazy(() => import('./features/board/GanttTab'));
 const TeamPulseTab = lazy(() => import('./features/team/TeamPulseTab'));
 import Onboarding from './Onboarding';
 import NameCaptureModal from './NameCaptureModal';
+import { ConfirmProvider } from './ui/ConfirmDialog';
+import { ToastProvider } from './ui/Toast';
 import { useProjectData } from './hooks/useProjectData';
 import { usePresence } from './hooks/usePresence';
 import { useReferralCapture } from './hooks/useReferralCapture';
@@ -237,17 +242,16 @@ function getProcessorLabel(rawVia) {
   return 'Mercado Pago'; // default: MP o valor desconocido/ausente
 }
 
-function BillingReturnOverlay() {
-  const [state, setState] = useState("hidden"); // hidden | checking | success | pending
+function BillingReturnOverlay({ oculto }) {
+  const [state, setState] = useState(() =>
+    new URLSearchParams(window.location.search).get("billing") === "return" ? "checking" : "hidden"); // hidden | checking | success | pending
   const [planName, setPlanName] = useState("");
-  const [processorLabel, setProcessorLabel] = useState("Mercado Pago");
+  // ui-ux #2: leemos `via` y lo validamos contra VIA_ALLOWLIST antes de usarlo.
+  const [processorLabel] = useState(() => getProcessorLabel(new URLSearchParams(window.location.search).get("via")));
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     if (params.get("billing") !== "return") return;
-    // ui-ux #2: leemos `via` y lo validamos contra VIA_ALLOWLIST antes de usarlo.
-    setProcessorLabel(getProcessorLabel(params.get("via")));
-    setState("checking");
 
     let cancelled = false;
     let tries = 0;
@@ -265,7 +269,7 @@ function BillingReturnOverlay() {
           setState("success");
           return;
         }
-      } catch (_) { /* sesión aún no lista o RPC transitoria: reintenta */ }
+      } catch { /* sesión aún no lista o RPC transitoria: reintenta */ }
       if (tries >= MAX_TRIES) { setState("pending"); return; }
       setTimeout(poll, INTERVAL);
     };
@@ -274,7 +278,8 @@ function BillingReturnOverlay() {
     return () => { cancelled = true; };
   }, []);
 
-  if (state === "hidden") return null;
+  // Mientras falte aceptar los textos, esta capa taparía la pantalla de aceptación.
+  if (state === "hidden" || oculto) return null;
 
   const close = () => {
     // Limpia ?billing=return y recarga para refrescar capacidad/plan en la app.
@@ -347,7 +352,8 @@ function BillingReturnOverlay() {
   );
 }
 
-export default function App() {
+// La app de UNA sesión. `usuario`: undefined mientras se lee, null si nadie ha entrado.
+function AppDeSesion({ usuario }) {
   // Captura ?ref= de la URL al montar y lo persiste en localStorage.
   useReferralCapture();
 
@@ -381,6 +387,9 @@ export default function App() {
   // lo envía al backend sin esperar a que haga click en "Suscribirse".
   useReferralSync(authUser);
   const [showAuth, setShowAuth] = useState(false);
+  // Sesión iniciada sin la aceptación vigente (o sin poder leerla): { textos, seguir }.
+  // Mientras tanto authUser sigue en null y nada de la app se carga ni escribe.
+  const [porAceptar, setPorAceptar] = useState(null);
   const [activeUser, setActiveUser] = useState(null);
   const [showProjectLanding, setShowProjectLanding] = useState(false);
   // Invitación por enlace que no se pudo aceptar: { code, error }. Se le pasa a
@@ -399,14 +408,14 @@ export default function App() {
     okrs, setOkrs,
     keyResults, setKeyResults,
     sprints, setSprints,
-    participants, setParticipants,
+    participants,
     indicators,
     taskTypes,
     dimensions,
     saveParticipants, saveIndicators, saveTaskTypes, saveDimensions, saveProjectPin,
     taskFieldDefs,
     addTaskFieldDef, updateTaskFieldDefById, deleteTaskFieldDef, reorderTaskFieldDefs,
-    tasks, setTasks,
+    tasks,
     createTask, updateTask, deleteTask, exportCSV,
     loadAllForProject,
   } = useProjectData({ activeUser, setActiveUser });
@@ -423,8 +432,10 @@ export default function App() {
   // Carga el rol del usuario para el proyecto activo (Fase B onboarding).
   // Se dispara cuando cambia projectId o authUser. El owner ignora myRole y
   // ve todo igual; pero igual lo cargamos para usarlo desde el Onboarding.
+  if ((!projectId || !authUser?.id) && myRole !== null) setMyRole(null);
+
   useEffect(() => {
-    if (!projectId || !authUser?.id) { setMyRole(null); return; }
+    if (!projectId || !authUser?.id) return;
     let cancelled = false;
     (async () => {
       const { data } = await supabase.rpc("my_role_in_project", { p_project_id: projectId });
@@ -438,13 +449,30 @@ export default function App() {
   });
 
   useEffect(() => {
-    // Evita rutear dos veces (init + SIGNED_IN pueden coincidir).
-    let routed = false;
+    if (usuario === undefined) return; // aún se lee la sesión
+    if (!usuario) {
+      setLoading(false);
+      // showIntro will lead to showAuth after animation
+      return;
+    }
+    // false al acabar la sesión: lo que siga en camino se descarta.
+    let viva = true;
+    const sigue = tomarSesion();
+    const vigente = () => viva && sigue();
 
     // Rutea al usuario tras autenticarse: invitación ?join, proyecto guardado o
-    // pantalla de selección. Compartido por init() y por el retorno del link
-    // mágico (onAuthStateChange SIGNED_IN).
+    // pantalla de selección.
     const routeAfterAuth = async (user) => {
+      if (!vigente()) return;
+      // 1. Antes que nada (también que unirse por ?join): los textos legales vigentes.
+      const textos = await leerAceptacion();
+      if (!vigente()) return;
+      if (!textos?.aceptada) {
+        setPorAceptar({ textos, seguir: () => routeAfterAuth(user) });
+        setShowAuth(false); setShowIntro(false); setLoading(false);
+        return;
+      }
+      setPorAceptar(null);
       setAuthUser(user);
       setShowAuth(false); setShowIntro(false);
 
@@ -453,6 +481,7 @@ export default function App() {
       const joinCode = params.get('join');
       if (joinCode) {
         const { project: proj, error: joinErr } = await joinProjectByCode(joinCode, user);
+        if (!vigente()) return;
         // Limpiamos el ?join= pase lo que pase: si se reintenta, se hace desde
         // la pantalla de selección, no recargando una URL que ya falló.
         window.history.replaceState({}, '', window.location.pathname);
@@ -475,6 +504,7 @@ export default function App() {
       if (stored) {
         const pid = Number(stored);
         const { data: proj } = await supabase.from('projects').select('*').eq('id', pid).single();
+        if (!vigente()) return;
         if (proj) {
           // Autorregistro como miembro para tableros creados antes de que
           // existiera la autenticación. Solo tiene sentido para el DUEÑO: las
@@ -488,6 +518,7 @@ export default function App() {
               { onConflict: 'project_id,email' }
             );
             if (memberErr) console.error('[routeAfterAuth] no se pudo autorregistrar al dueño como miembro', memberErr);
+            if (!vigente()) return;
           }
           setProjectId(pid); setProject(proj);
           await loadAllForProject(pid, proj, user);
@@ -501,40 +532,11 @@ export default function App() {
       setLoading(false);
     };
 
-    const init = async () => {
-      // 1. Check Supabase auth session (espera la inicialización de
-      // supabase-js: si ya hay sesión activa —del código de acceso verificado
-      // en AuthScreen o de una visita anterior— getSession() la trae sin más).
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session) {
-        setLoading(false);
-        // showIntro will lead to showAuth after animation
-        return;
-      }
-      routed = true;
-      await routeAfterAuth(session.user);
-    };
-
-    init();
-
-    // Auth state subscription
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
-      if (event === 'SIGNED_OUT') {
-        setAuthUser(null); setActiveUser(null); setProject(null);
-        setProjectId(null); setTasks([]); setParticipants([]);
-        setShowAuth(true); setShowIntro(true); setShowProjectLanding(false);
-        setLoading(false);
-        routed = false;
-      } else if (event === 'SIGNED_IN' && session?.user && !routed) {
-        // Código de acceso verificado en AuthScreen: la sesión entró después de init().
-        routed = true;
-        routeAfterAuth(session.user);
-      }
-    });
-    return () => subscription.unsubscribe();
-    // Initialization must run once; subsequent project changes are handled explicitly.
+    routeAfterAuth(usuario);
+    return () => { viva = false; };
+    // Solo al entrar alguien; los cambios de tablero se manejan aparte.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [usuario]);
 
 
   // Todo el estado/CRUD de datos del proyecto, la carga masiva (loadAllForProject)
@@ -591,10 +593,7 @@ export default function App() {
   const TABS = TABS_ALL.filter(t => isOwnerOfProject || t.allowedRoles.includes(effectiveRole));
 
   // Si la tab activa dejó de ser visible (cambió el rol o el owner), salta a la primera disponible.
-  useEffect(() => {
-    if (!TABS.length) return;
-    if (!TABS.find(t => t.id === activeTab)) setActiveTab(TABS[0].id);
-  }, [TABS.length, activeTab]);
+  if (TABS.length && !TABS.find(t => t.id === activeTab)) setActiveTab(TABS[0].id);
 
   // ── Tabs responsivos: si la fila no cabe, colapsa a menú hamburguesa ──
   // No usamos un breakpoint fijo de media query porque el nº de tabs varía por
@@ -670,7 +669,7 @@ export default function App() {
 
   return (
     <>
-      <BillingReturnOverlay />
+      <BillingReturnOverlay oculto={!!porAceptar} />
 
       {showProjectLanding && !loading && (
         <ProjectLandingScreen
@@ -717,6 +716,7 @@ export default function App() {
       {!loading && !showIntro && showAuth && (
         <AuthScreen />
       )}
+      {porAceptar && <AceptacionScreen textos={porAceptar.textos} onSeguir={porAceptar.seguir} />}
       {/* Conflict modal — user is already active, offer to take over or pick another */}
       {conflictUser && (
         <div style={{
@@ -781,7 +781,7 @@ export default function App() {
           </div>
         </div>
       )}
-      <div style={{ opacity: showIntro || showAuth || showProjectLanding ? 0 : 1, pointerEvents: showIntro || showAuth || showProjectLanding ? "none" : "auto", transition: "opacity 0.6s ease 0.2s" }}>
+      <div style={{ opacity: showIntro || showAuth || showProjectLanding || porAceptar ? 0 : 1, pointerEvents: showIntro || showAuth || showProjectLanding || porAceptar ? "none" : "auto", transition: "opacity 0.6s ease 0.2s" }}>
     <style>{`
       @keyframes fadeInUp { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
       @keyframes shimmer { 0% { background-position: 0% 50%; } 50% { background-position: 100% 50%; } 100% { background-position: 0% 50%; } }
@@ -952,7 +952,7 @@ export default function App() {
           )}
           {/* PlansLauncher: desktop=completo; tablet=solo icono (el componente gestiona su modal); mobile=overflow */}
           {authUser && bp !== "mobile" && (
-            <PlansLauncher variant={bp === "desktop" ? "header" : "icon"} />
+            <PlansLauncher variant={bp === "desktop" ? "header" : "icon"} cuenta={authUser.id} />
           )}
           {/* Campana de notificaciones — siempre visible */}
           <div style={{ position: "relative" }}>
@@ -1050,7 +1050,7 @@ export default function App() {
                       )}
                       {authUser && (
                         <div style={{ padding: "10px 16px" }}>
-                          <PlansLauncher variant="header" />
+                          <PlansLauncher variant="header" cuenta={authUser.id} />
                         </div>
                       )}
                       {authUser && projectId && (
@@ -1269,7 +1269,8 @@ export default function App() {
         authUser={authUser}
         onComplete={async () => {
           const { data } = await supabase.auth.getUser();
-          if (data?.user) setAuthUser(data.user);
+          // Solo si sigue siendo la misma cuenta.
+          setAuthUser((u) => (u && data?.user?.id === u.id ? data.user : u));
         }}
       />
 
@@ -1292,5 +1293,51 @@ export default function App() {
         onJustCreatedHandled={() => setJustCreatedProjectId(null)}
       />
     </>
+  );
+}
+
+// Al salir o cambiar de cuenta la app se monta de cero (`key`): nada de lo que había en
+// memoria pasa a la siguiente, y lo que llegue tarde cae en componentes ya desmontados.
+export default function App() {
+  const [sesion, setSesion] = useState({ n: 0, usuario: undefined });
+
+  useEffect(() => {
+    let montada = true;
+    let dentro; // id de quien está dentro: undefined mientras se lee, null si nadie
+    const pasarA = (usuario) => {
+      const sale = !!dentro || !usuario;
+      if (dentro) {
+        terminarSesion(); // lo que siga en camino ya no escribe
+        // La invitación era de quien sale. Quien llega sin sesión conserva la suya.
+        const url = new URL(window.location.href);
+        if (url.searchParams.has('join')) {
+          url.searchParams.delete('join');
+          window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+        }
+      }
+      dentro = usuario?.id ?? null;
+      setSesion(({ n }) => ({ n: sale ? n + 1 : n, usuario }));
+    };
+
+    // Espera la inicialización de supabase-js. Si entretanto llegó un aviso, manda el aviso.
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      if (montada && dentro === undefined) pasarA(session?.user ?? null);
+    });
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'SIGNED_OUT') pasarA(null);
+      // Entra alguien (código verificado en AuthScreen), o cualquier aviso trae a otra persona:
+      // otra pestaña cambió de cuenta. El mismo usuario (renovar el token) no toca nada.
+      else if (session?.user && session.user.id !== dentro && (dentro || event === 'SIGNED_IN')) pasarA(session.user);
+    });
+    return () => { montada = false; subscription.unsubscribe(); };
+  }, []);
+
+  // Con sus propios proveedores: el diálogo o el aviso de A se va con A, y uno tardío no sale.
+  return (
+    <ToastProvider key={sesion.n}>
+      <ConfirmProvider>
+        <AppDeSesion usuario={sesion.usuario} />
+      </ConfirmProvider>
+    </ToastProvider>
   );
 }

@@ -10,6 +10,7 @@ const {
   path = '/',
   image = '/og-image.png',
   jsonld,
+  noindex = false,
 } = Astro.props;
 
 const site = 'https://productivityplus.softatumedida.com';
@@ -26,6 +27,7 @@ const ogImage = new URL(image, site).href;
     <meta name="theme-color" content="#0d0d1a" />
     <meta name="google-site-verification" content="1sGCoz1_WYasvozZgYI4iQliJp6FVoIOUNyCy3Rqdec" />
 
+    {noindex && <meta name="robots" content="noindex" />}
     <title>{title}</title>
     <meta name="description" content={description} />
     <link rel="canonical" href={canonical} />

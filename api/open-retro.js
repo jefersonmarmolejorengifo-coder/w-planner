@@ -12,9 +12,12 @@ import {
   createSupabase,
   fetchWithTimeout,
   createAdminClient,
+  enforceRateLimit,
   getAuthenticatedUser,
   getBearerToken,
   handleApiError,
+  requirePositiveInt,
+  secretoValido,
 } from "./_auth.js";
 import { getResendConfig } from "./_email.js";
 import { escapeHtml, layout, heading, paragraph, ctaButton, COLOR, FONT_STACK } from "./_email-brand.js";
@@ -46,8 +49,8 @@ export function buildRetroEmailHtml({ sprintName, projectName, closesAtLocal, ap
         <li>Un párrafo de lo que no te gustó</li>
         <li>Tres señalizaciones sobre tus compañeros del sprint</li>
       </ul>
-      ${ctaButton(safeAppUrl, "Responder ahora")}
-      ${paragraph("Las señalizaciones son anónimas en la vista del PO. Solo se ven los conteos agregados.")}`;
+      ${paragraph("Esta retro no es anónima. Tu nombre se guarda junto a tu respuesta. La app no lo muestra en los resultados, pero quien dirige el proyecto podría llegar a conocerlo. De las menciones a compañeros, la app le muestra solo el total. Tus textos también se usan en los informes con IA del equipo. No escribas datos de salud ni otros datos íntimos.")}
+      ${ctaButton(safeAppUrl, "Responder ahora")}`;
 
   return layout({
     title: `Retro pendiente · ${safeSprintName}`,
@@ -55,6 +58,17 @@ export function buildRetroEmailHtml({ sprintName, projectName, closesAtLocal, ap
     contentHtml,
   });
 }
+
+// Resend no admite más de 50 destinatarios por correo.
+const MAX_DESTINATARIOS = 50;
+
+// El nombre del sprint lo escribe el usuario y va en el asunto y en el cuerpo: sin
+// saltos de línea, caracteres de control ni etiquetas, y recortado.
+const nombreParaCorreo = (nombre) => {
+  const limpio = String(nombre || "").replace(/[\p{C}\p{Z}<>]+/gu, " ").trim() || "Sprint";
+  const letras = [...limpio];
+  return letras.length > 60 ? `${letras.slice(0, 59).join("").trim()}…` : limpio;
+};
 
 const getAppBaseUrl = () =>
   process.env.APP_BASE_URL ||
@@ -67,11 +81,10 @@ export default async function handler(req, res) {
 
   try {
     const { sprintId, trigger = "manual" } = req.body || {};
-    if (!sprintId) return res.status(400).json({ error: "sprintId requerido" });
+    requirePositiveInt(sprintId, "sprintId");
 
     // Autenticación: owner del proyecto via Bearer, O cron via X-Cron-Secret.
-    const cronSecret = process.env.CRON_SECRET;
-    const isInternal = cronSecret && req.headers["x-cron-secret"] === cronSecret;
+    const isInternal = secretoValido(req.headers["x-cron-secret"], process.env.CRON_SECRET);
 
     const admin = createAdminClient();
     if (!admin) return res.status(503).json({ error: "Supabase admin no configurado" });
@@ -85,6 +98,26 @@ export default async function handler(req, res) {
       const user = await getAuthenticatedUser(token);
       const supabase = createSupabase(token);
       await assertProjectAccess(supabase, user, sprint.project_id, { ownerOnly: true });
+      // Por usuario y no por tablero: recrear el tablero no reinicia el límite.
+      await enforceRateLimit(admin, { key: `open-retro:${user.id}`, max: 20, windowSeconds: 86400, estricto: true });
+      // Al cron ya se la da filtrada por plan retros_pendientes.
+      const { data: conPlan, error: planErr } = await admin.rpc("project_has_feature", {
+        p_project_id: sprint.project_id, p_feature: "team_pulse",
+      });
+      if (planErr) throw new Error("no se pudo comprobar el plan: " + planErr.message);
+      if (conPlan !== true) {
+        return res.status(402).json({ error: "Las retros por correo necesitan un plan con pulso del equipo y la IA activa en este tablero." });
+      }
+    }
+    // Dos peticiones a la vez (doble clic, o el cron y el dueño) no envían doble.
+    await enforceRateLimit(admin, { key: `open-retro:sprint:${sprintId}`, max: 1, windowSeconds: 60, estricto: true });
+
+    // El cron no reabre ni alarga una retro que ya se avisó.
+    const { data: previo, error: previoErr } = await admin.from("sprint_retro_periods")
+      .select("id, notifications_sent").eq("sprint_id", sprintId).maybeSingle();
+    if (previoErr) throw new Error("no se pudo leer la retro: " + previoErr.message);
+    if (previo?.notifications_sent && isInternal) {
+      return res.status(200).json({ ok: true, period_id: previo.id, info: "notifications already sent" });
     }
 
     // Crea período (UNIQUE en sprint_id, así que upsert por idempotencia).
@@ -97,12 +130,7 @@ export default async function handler(req, res) {
       )
       .select("*")
       .single();
-    if (periodErr) return res.status(500).json({ error: periodErr.message });
-
-    // Si ya se enviaron notificaciones para este período, no re-envía.
-    if (period.notifications_sent && trigger !== "manual") {
-      return res.status(200).json({ ok: true, period_id: period.id, info: "notifications already sent" });
-    }
+    if (periodErr) throw new Error("no se pudo abrir la retro: " + periodErr.message);
 
     // Identifica participantes: personas que tocaron tareas en el sprint.
     const { data: tasks } = await admin
@@ -117,10 +145,19 @@ export default async function handler(req, res) {
       .select("email, name, user_id")
       .eq("project_id", sprint.project_id);
 
-    const emails = [];
-    (members || []).forEach(m => {
-      if (m.email && participantNames.has(m.name)) emails.push(m.email);
-    });
+    // Quien ya recibió esta retro no la vuelve a recibir. Las avisadas antes de
+    // llevar esta lista no dicen a quién: se dan por avisados todos.
+    const notificados = Array.isArray(period.metadata?.notificados) ? period.metadata.notificados : [];
+    const sinLista = period.notifications_sent && !period.metadata?.notificados;
+    const porAvisar = sinLista ? [] : [...new Set(
+      (members || [])
+        .filter(m => m.email && participantNames.has(m.name))
+        .map(m => m.email.trim().toLowerCase())
+    )].filter(email => !notificados.includes(email));
+    const emails = porAvisar.slice(0, MAX_DESTINATARIOS);
+    if (porAvisar.length > emails.length) {
+      console.warn("[open-retro] hay más participantes que el tope por correo:", { sprint_id: sprintId, sin_avisar: porAvisar.length - emails.length });
+    }
 
     let emailsSent = 0;
     if (emails.length > 0) {
@@ -131,18 +168,23 @@ export default async function handler(req, res) {
           day: "numeric", month: "long", year: "numeric",
         });
         const html = buildRetroEmailHtml({
-          sprintName: sprint.name,
+          sprintName: nombreParaCorreo(sprint.name),
           projectName: `Proyecto #${sprint.project_id}`,
           closesAtLocal, appUrl,
         });
 
         const resp = await fetchWithTimeout("https://api.resend.com/emails", {
           method: "POST",
-          headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${apiKey}`,
+            // Si Resend entregó pero la respuesta se perdió, el reintento no duplica.
+            "Idempotency-Key": `open-retro/${period.id}/${notificados.length}`,
+          },
           body: JSON.stringify({
             from,
             to: emails,
-            subject: `Retro pendiente · ${sprint.name}`,
+            subject: `Retro pendiente · ${nombreParaCorreo(sprint.name)}`,
             html,
           }),
         });
@@ -163,7 +205,10 @@ export default async function handler(req, res) {
     const nadaQueNotificar = emails.length === 0;
     if (emailsSent > 0 || nadaQueNotificar) {
       const { error: markErr } = await admin.from("sprint_retro_periods")
-        .update({ notifications_sent: true })
+        .update({
+          notifications_sent: true,
+          ...(sinLista ? {} : { metadata: { ...period.metadata, notificados: [...notificados, ...(emailsSent ? emails : [])] } }),
+        })
         .eq("id", period.id);
       if (markErr) console.error("[open-retro] no se pudo marcar notifications_sent:", markErr.message);
     } else {

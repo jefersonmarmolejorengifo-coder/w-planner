@@ -5,13 +5,13 @@ import {
   assertProjectAccess,
   createAdminClient,
   createSupabase,
+  enforceRateLimit,
   getAuthenticatedUser,
   getBearerToken,
   handleApiError,
   requireDateRange,
 } from "./_auth.js";
 import { sanitizeRichHtml } from "./_email.js";
-import { AI_MODELS } from "../src/aiModels.js";
 
 export const config = { runtime: "nodejs", maxDuration: 30 };
 
@@ -40,7 +40,7 @@ export default async function handler(req, res) {
   try {
     const {
       projectId, periodStart, periodEnd,
-      html, modelUsed, tokensInput, tokensOutput, costUsd,
+      html,
       truncated = false,
     } = req.body || {};
 
@@ -70,24 +70,42 @@ export default async function handler(req, res) {
       return res.status(503).json({ error: "Supabase admin no configurado" });
     }
 
+    await enforceRateLimit(admin, { key: `save-evolution:${user.id}`, max: 20, windowSeconds: 3600 });
+
+    // Lo que generó el servidor para ese periodo manda sobre lo que envía el
+    // navegador; modelo, tokens y costo solo salen de ahí. No se cuenta otra vez:
+    // el turno ya lo consumió generate-evolution.
+    const { data: generado, error: genErr } = await admin.from("uso_ia")
+      .select("html, modelo, tokens_input, tokens_output, cost_usd, detalle")
+      .eq("project_id", Number(projectId))
+      .eq("clase", "evolucion")
+      .eq("estado", "ok")
+      .eq("periodo_inicio", periodStart)
+      .eq("periodo_fin", periodEnd)
+      .not("html", "is", null)
+      .order("id", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (genErr) console.error("[save-evolution] no se pudo leer la copia del servidor:", genErr.message);
+
     // Sanitiza el HTML generado por la IA antes de persistirlo (H-012). El
     // evolutivo se re-renderiza luego en un iframe; quitamos scripts/handlers/
     // CSS no permitido para no almacenar contenido potencialmente peligroso.
-    const cleanHtml = sanitizeRichHtml(html);
+    const cleanHtml = sanitizeRichHtml(generado?.html || html);
 
     const payload = {
       project_id: projectId,
       period_start: periodStart,
       period_end: periodEnd,
-      status: truncated ? "truncated" : "stored",
+      status: (generado ? generado.detalle === "truncado" : truncated) ? "truncated" : "stored",
       cards: [],            // Se podría parsear desde el HTML; por ahora vacío.
       cell_suggestions: [],
       plain_text: htmlToPlainText(cleanHtml),
       html: cleanHtml,
-      model_used: modelUsed || AI_MODELS.evolution.id,
-      tokens_input: tokensInput || null,
-      tokens_output: tokensOutput || null,
-      cost_usd: costUsd || null,
+      model_used: generado?.modelo ?? null,
+      tokens_input: generado?.tokens_input ?? null,
+      tokens_output: generado?.tokens_output ?? null,
+      cost_usd: generado?.cost_usd ?? null,
       metadata: { generated_by: user.id },
     };
 

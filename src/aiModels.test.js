@@ -9,16 +9,24 @@ describe('AI_MODELS (H-022)', () => {
     }
   });
 
-  it('los reportes weekly y monthly usan el mismo modelo real (Sonnet 4.6)', () => {
+  it('los reportes weekly y monthly usan el mismo modelo real (Sonnet 5.6)', () => {
     // Documenta la verdad: ambos llaman Sonnet, no Opus. Si alguien cambia el id
     // del call sin actualizar la constante, este test lo detecta.
-    expect(AI_MODELS.weeklyReport.id).toBe('claude-sonnet-4-6');
-    expect(AI_MODELS.monthlyReport.id).toBe('claude-sonnet-4-6');
+    expect(AI_MODELS.weeklyReport.id).toBe('claude-sonnet-5-6');
+    expect(AI_MODELS.monthlyReport.id).toBe('claude-sonnet-5-6');
   });
 
   it('el evolutivo se mantiene en Opus por profundidad de análisis', () => {
-    // O-07: bump de Opus 4.7 (legacy) -> Opus 4.8.
-    expect(AI_MODELS.evolution.id).toBe('claude-opus-4-8');
+    // Bump acordado: Opus 4.8 -> Opus 5.6.
+    expect(AI_MODELS.evolution.id).toBe('claude-opus-5-6');
+  });
+
+  it('conserva las filas de precio anteriores y cobra 5.6 igual que 5.5', () => {
+    // El historial guardado con los ids anteriores debe seguir siendo calculable.
+    expect(AI_PRICING['claude-sonnet-4-6']).toEqual({ input: 3, output: 15 });
+    expect(AI_PRICING['claude-opus-4-8']).toEqual({ input: 5, output: 25 });
+    expect(AI_PRICING['claude-sonnet-5-6']).toEqual({ input: 2, output: 10 });
+    expect(AI_PRICING['claude-opus-5-6']).toEqual({ input: 4, output: 20 });
   });
 
   it('cada modelo usado por AI_MODELS tiene precio definido en AI_PRICING', () => {
@@ -31,10 +39,9 @@ describe('AI_MODELS (H-022)', () => {
 });
 
 describe('computeCostUsd (H-cost)', () => {
-  it('calcula el costo de Gemini Flash con el precio real jul-2026 ($0.30/$2.50)', () => {
-    // Regresión directa del bug: antes se cobraba a $1.50/$9.00 (precio viejo).
-    const cost = computeCostUsd('gemini-2.5-flash', { inputTokens: 1_000_000, outputTokens: 1_000_000 });
-    expect(cost).toBeCloseTo(0.30 + 2.50, 6);
+  it('calcula el costo de Haiku 5.5 ($0.10/$0.50)', () => {
+    const cost = computeCostUsd('claude-haiku-5-5', { inputTokens: 1_000_000, outputTokens: 1_000_000 });
+    expect(cost).toBeCloseTo(0.10 + 0.50, 6);
   });
 
   it('calcula el costo de Sonnet 4.6 incluyendo cache write/read', () => {
@@ -44,6 +51,17 @@ describe('computeCostUsd (H-cost)', () => {
       cacheWriteTokens: 1_000_000, cacheReadTokens: 1_000_000,
     });
     expect(cost).toBeCloseTo(3 + 15 + 3.75 + 0.3, 6);
+  });
+
+  it.each([
+    ['claude-sonnet-5-6', 0.10], ['claude-opus-5-6', 0.20], // 0.05x
+    ['claude-sonnet-4-6', 0.30], ['claude-opus-4-8', 0.50], ['claude-haiku-5-5', 0.01], // 0.1x
+  ])('lectura de caché de %s: $%f por millón', (modelo, usd) => {
+    expect(computeCostUsd(modelo, { inputTokens: 0, outputTokens: 0, cacheReadTokens: 1_000_000 })).toBeCloseTo(usd, 9);
+  });
+
+  it.each([['claude-sonnet-5-6', 2.5], ['claude-opus-5-6', 5]])('la escritura de caché de %s sigue a 1.25x', (modelo, usd) => {
+    expect(computeCostUsd(modelo, { inputTokens: 0, outputTokens: 0, cacheWriteTokens: 1_000_000 })).toBeCloseTo(usd, 9);
   });
 
   it('devuelve null (no inventa un precio) para un modelo desconocido', () => {

@@ -1,5 +1,6 @@
 import { useState, useId } from "react";
 import { supabase } from "../../supabaseClient";
+import { tomarSesion } from "../../lib/sesion";
 import { useDialog } from "../../useDialog";
 import WeightInput from "../../ui/WeightInput";
 
@@ -34,6 +35,7 @@ export default function SuperTaskCreatorModal({ projectId, tasks, onClose, onCre
     if (!title.trim()) { setError("El título es obligatorio"); return; }
     setBusy(true);
     setError("");
+    const sigue = tomarSesion();
     const { data: st, error: stErr } = await supabase.from("super_tasks").insert({
       project_id: projectId,
       title: title.trim(),
@@ -46,6 +48,7 @@ export default function SuperTaskCreatorModal({ projectId, tasks, onClose, onCre
       setBusy(false);
       return;
     }
+    if (!sigue()) return;
     // Linkea las tareas seleccionadas
     const linkPayload = Object.entries(selectedTasks).map(([taskId, weight]) => ({
       task_id: Number(taskId),

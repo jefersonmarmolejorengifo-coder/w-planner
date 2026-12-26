@@ -8,6 +8,7 @@ import { CustomFieldsRenderer } from "../../lib/CustomFieldsRenderer";
 import { inp, readonlyInp } from "../../lib/formStyles";
 import { getHistoryFieldLabel } from "../../lib/taskHistoryLabels";
 import { CLOSE_STATES, applyStatusChange } from "../../lib/closeValidation";
+import { tomarSesion } from "../../lib/sesion";
 import { useConfirm } from "../../ui/ConfirmDialog";
 import WeightInput from "../../ui/WeightInput";
 
@@ -172,7 +173,9 @@ function TaskSuperLinksEditor({ taskId, projectId, onPendingLinksChange }) {
       return;
     }
     clearTimeout(weightTimersRef.current[superId]);
+    const sigue = tomarSesion();
     weightTimersRef.current[superId] = setTimeout(async () => {
+      if (!sigue()) return;
       const { error: err } = await supabase
         .from("task_super_links")
         .update({ weight: next })

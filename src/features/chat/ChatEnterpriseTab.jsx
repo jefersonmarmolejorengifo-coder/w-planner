@@ -127,7 +127,7 @@ export default function ChatEnterpriseTab({ projectId, isOwner }) {
           <div style={{ flex: 1 }}>
             <h2 style={{ margin: "0 0 4px 0", fontSize: 20, fontWeight: 700 }}>Chat IA en vivo</h2>
             <p style={{ margin: 0, opacity: 0.85, fontSize: 13 }}>
-              Conversa con tu consultor de talento. Tiene cargados los últimos 2 reportes mensuales, el último evolutivo y el estado actual del proyecto.
+              Conversa con un asistente de inteligencia artificial. Puede equivocarse: comprueba lo que dice antes de decidir sobre una persona. Tiene cargados los últimos 2 reportes mensuales, el último evolutivo y el estado actual del proyecto.
             </p>
           </div>
         </div>

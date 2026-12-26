@@ -23,6 +23,7 @@ const jsonld = graph(
         <span class="eyebrow">Legal</span>
         <h1>Términos y Condiciones de Uso</h1>
         <p class="small muted">Vigentes desde el {VIGENCIA}</p>
+        <p class="small"><strong>Estos textos rigen desde el {VIGENCIA}. Hasta ese día rige la <a href="/anterior/terminos" style="text-decoration: underline">versión anterior</a>.</strong> Los derechos que te da la ley los puedes ejercer desde ya.</p>
       </div>
     </section>
 
@@ -78,40 +79,39 @@ const jsonld = graph(
           </table>
           <p>
             Los precios están expresados en pesos colombianos e incluyen los impuestos
-            aplicables salvo que se indique lo contrario. Podemos actualizar los precios hacia
-            el futuro; el cambio nunca aplica retroactivamente a un período ya pagado y se
-            informa antes de la renovación en la que entra a regir.
+            aplicables salvo que se indique lo contrario.
           </p>
 
           <h2>5. Pago y renovación</h2>
           <ul>
-            <li>La suscripción es <strong>mensual y de renovación automática</strong>: al final de cada ciclo se cobra el siguiente, hasta que canceles.</li>
-            <li>El cobro se procesa a través de pasarelas de pago habilitadas en Colombia: <strong>Wompi</strong> (a través del Hub de pagos de {site.company}) como vía principal, o <strong>MercadoPago</strong> como vía de contingencia. No almacenamos los datos completos de tu tarjeta: los recibe y custodia la pasarela.</li>
+            <li>El plan se renueva y se cobra cada mes hasta que canceles. Te mostramos el medio de pago antes de confirmar. No guardamos los datos completos de tu tarjeta. El comprobante de pago no es una factura electrónica.</li>
+            <li>El cobro se procesa a través de pasarelas de pago habilitadas en Colombia: <strong>Wompi</strong> (a través del Hub de pagos de {site.company}) como vía principal, o <strong>MercadoPago</strong> como vía de contingencia. Los datos de tu tarjeta los recibe y custodia la pasarela.</li>
             <li>Si un cobro de renovación falla, podremos reintentarlo; si no es posible completarlo, el plan baja a Gratis y tus datos se conservan según la política de datos.</li>
+            <li>Si pagas por la plataforma de {site.company} y un cobro falla, conservas tu plan 7 días más; después pasas al plan Gratis. Esos días no se aplican si cancelaste o pausaste.</li>
           </ul>
 
-          <h2>6. Derecho de retracto y reversión del pago (Ley 1480 de 2011)</h2>
-          <ul>
-            <li>
-              <strong>Retracto (artículo 47):</strong> puedes retractarte de la compra dentro de
-              los cinco (5) días hábiles siguientes al primer pago de una suscripción nueva,
-              siempre que no hayas hecho un uso sustancial del servicio pagado. Se devuelve el
-              dinero por el mismo medio de pago.
-            </li>
-            <li>
-              <strong>Reversión (artículo 51):</strong> si el pago se hizo con tarjeta u otro
-              instrumento electrónico y hubo fraude, operación no solicitada o el servicio no
-              fue prestado, puedes pedir la reversión ante tu banco y notificarnos a {CORREO}
-              dentro de los cinco (5) días hábiles siguientes.
-            </li>
-            <li>Cuando un pago es reembolsado o revertido, el acceso premium asociado a ese pago se revoca.</li>
-          </ul>
+          <h2>6. Derecho de retracto, reversión del pago y fallas del servicio</h2>
+          <p>
+            <strong>Derecho de retracto.</strong> Si compraste por internet, puedes arrepentirte dentro de los 5 días hábiles siguientes a la compra, sin explicar el motivo. Escríbenos a <a href="mailto:info@softatumedida.com">info@softatumedida.com</a>, di de qué aplicación se trata y que quieres ejercer el retracto. Te devolvemos todo lo pagado en máximo 15 días calendario desde que lo pides y nos das los datos correctos para la devolución, por el medio de pago que prefieras. Con la devolución termina el servicio que ese pago cubría.
+          </p>
+          <p>Este derecho solo deja de aplicar si, antes de pagar, aceptaste de forma expresa que el servicio empezara de inmediato (Ley 1480 de 2011, art. 47).</p>
+          <p>
+            <strong>Reversión del pago.</strong> Puedes pedir que se reverse un pago electrónico si fue un fraude, no lo solicitaste, no recibiste el servicio, lo recibido no corresponde a lo que pediste o llegó con fallas. Dentro de los 5 días hábiles siguientes a enterarte haz dos cosas: escríbenos a <a href="mailto:info@softatumedida.com">info@softatumedida.com</a>, y te damos constancia de tu queja; y avisa al banco o entidad que emitió tu medio de pago. La reversión se hace efectiva en máximo 15 días hábiles desde que la pides a esa entidad.
+          </p>
+          <p>
+            <strong>Si es un cobro automático periódico,</strong> también puedes pedir la reversión sin dar un motivo, ante tu banco o entidad, dentro del mes siguiente al pago. Y puedes retirar cuando quieras tu permiso para el cobro automático: escríbenos o cancela tu plan. (Ley 1480 de 2011, art. 51; Decreto 1074 de 2015, arts. 2.2.2.51.1 a 2.2.2.51.11.)
+          </p>
+          <p>
+            <strong>Si el servicio falla.</strong> Tú eliges: que lo prestemos como lo contrataste o que te devolvamos el dinero. Si la falla afectó solo una parte del periodo, te devolvemos al menos lo que corresponde a lo que no recibiste. No te obligamos a recibir saldo a favor.
+          </p>
+          <p>Cuando un pago es reembolsado o revertido, el acceso premium asociado a ese pago se revoca.</p>
 
           <h2>7. Cancelación</h2>
           <p>
-            Puedes cancelar en cualquier momento desde la app. La cancelación evita el
-            siguiente cobro; conservas el acceso premium hasta el final del período ya pagado y
-            luego tu cuenta baja al plan Gratis. No hay penalidades ni permanencias mínimas.
+            Cancela cuando quieras y sin costo en Configuración, sección de tu plan, o escribiendo a <a href="mailto:info@softatumedida.com">info@softatumedida.com</a>. Si pagas por Mercado Pago, también puedes hacerlo en tu cuenta de Mercado Pago. Si tienes suscripciones en Mercado Pago y en {site.company}, cancela cada una. Conservas tu plan hasta el final de lo que ya pagaste.
+          </p>
+          <p>
+            Si pagas por la plataforma de {site.company}, también puedes pausar. Conservas el servicio hasta el final de lo que ya pagaste y después el plan se detiene. En pausa no se te cobra. Si reactivas cuando ese periodo ya venció, el acceso vuelve al confirmarse el cobro.
           </p>
 
           <h2>8. Uso aceptable</h2>
@@ -121,7 +121,7 @@ const jsonld = graph(
           <ul>
             <li><strong>Tu contenido es tuyo.</strong> Lo que registras en tus tableros (tareas, comentarios, documentos) te pertenece. Nos autorizas a alojarlo y procesarlo únicamente para prestarte el servicio, incluida la generación de reportes y respuestas de IA a partir de él.</li>
             <li>El software, la marca y el diseño de {site.name} son de {EMPRESA} o de sus licenciantes. La suscripción te da un derecho de uso, no una cesión.</li>
-            <li>Al cerrar tu cuenta puedes exportar tu información antes de la supresión definitiva, según los plazos de la política de datos.</li>
+            <li>Puedes descargar tus tareas en CSV desde el tablero. Si necesitas una copia de lo demás o quieres cerrar tu cuenta, escríbenos a <a href="mailto:info@softatumedida.com">info@softatumedida.com</a>. Te entregamos la copia antes de borrar.</li>
           </ul>
 
           <h2>10. Disponibilidad y soporte</h2>
@@ -147,21 +147,30 @@ const jsonld = graph(
             <a href="/privacidad">Aviso de Privacidad</a>. Canal de derechos habeas data: {CORREO}.
           </p>
 
-          <h2>13. Cambios a estos términos</h2>
+          <h2>13. Cambios a estos términos y precio</h2>
           <p>
-            Podemos actualizar estos términos. Los cambios sustanciales se anuncian por el
-            sitio, la app o el correo con antelación razonable. Si continúas usando el servicio
-            después de la fecha de entrada en vigor, aceptas la nueva versión.
+            <strong>Cambios.</strong> Si cambiamos algo importante de estos términos, te avisamos antes, con la fecha en que empieza. Ningún cambio te quita lo que ya pagaste. Si no estás de acuerdo, puedes cancelar sin costo.
+          </p>
+          <p><strong>Precio.</strong> El valor de tu suscripción no sube sin que aceptes expresamente el nuevo valor.</p>
+
+          <h2>14. Peticiones, quejas y reclamos</h2>
+          <p>
+            Escríbenos a <a href="mailto:info@softatumedida.com">info@softatumedida.com</a> o al <a href="tel:+573154642460">+57 315 464 2460</a>. Respondemos en máximo 15 días hábiles. También puedes acudir a la <a href="https://www.sic.gov.co">Superintendencia de Industria y Comercio</a>.
           </p>
 
-          <h2>14. Ley aplicable</h2>
+          <h2>15. Uso de la IA sobre personas</h2>
+          <p>
+            Los informes y el chat ayudan a preparar conversaciones, no a tomar decisiones. Debes informar a tu equipo, revisar el resultado y corregir errores. No puedes usarlos como única base para contratar, ascender, sancionar, cambiar condiciones de trabajo o terminar un contrato, ni para vigilar la vida privada de alguien. Si usas un informe en una decisión sobre una persona, debes decirle que se usó inteligencia artificial.
+          </p>
+
+          <h2>16. Ley aplicable</h2>
           <p>
             Estos términos se rigen por las leyes de la República de Colombia. Cualquier
             controversia se somete a los jueces y tribunales de {CIUDAD}, sin perjuicio de las
             normas de protección al consumidor que dispongan otra cosa.
           </p>
 
-          <h2>15. Contacto</h2>
+          <h2>17. Contacto</h2>
           <p>{CORREO} · {TELEFONO} · {DIRECCION}, {CIUDAD}, {PAIS}.</p>
         </div>
       </div>

@@ -6,21 +6,26 @@
 // Bimensual por default (60 días). Solo se incluyen personas con >=60 días
 // de actividad; las demás van como "en construcción".
 //
-// Modelo: Opus 4.7 con streaming SSE (igual que el reporte mensual).
+// Modelo: Opus 5.6 con streaming SSE (igual que el reporte mensual).
 
 import {
   assertProjectAccess,
   corsHeaders,
+  createAdminClient,
   createSupabase,
   enforceRateLimit,
   fetchWithTimeout,
+  flujoIa,
   getAuthenticatedUser,
   getBearerToken,
   getOrigin,
   jsonResponse,
+  registrarUsoIa,
   requireDateRange,
+  secretoValido,
+  senalModelo,
 } from "./_auth.js";
-import { AI_MODELS, computeCostUsd, embedUsageComment } from "../src/aiModels.js";
+import { AI_MODELS, embedUsageComment } from "../src/aiModels.js";
 
 export const config = { runtime: "edge" };
 
@@ -34,7 +39,7 @@ const MIN_DAYS = 60;
 // el prompt (H-cost). A diferencia de otros campos de este mismo prompt
 // (comentarios, retros) que ya truncan con .slice(), el plain_text de los
 // evolutivos previos se embebía completo: con 2 evolutivos previos sin tope,
-// el input de Opus (el modelo más caro, $5/$25 por 1M tok) crecía sin control
+// el input de Opus (el modelo más caro, $4/$20 por 1M tok) crecía sin control
 // en cada generación. 3000 chars por evolutivo es suficiente para que el
 // modelo compare tono/patrones sin cargar el documento entero.
 const PREVIOUS_EVOLUTION_TEXT_LIMIT = 3000;
@@ -104,7 +109,7 @@ ESTRUCTURA OBLIGATORIA:
 ESTILO: cabecera gradiente #542c9c → #f5a623, padding 28px, texto blanco. Tarjetas con borde izquierdo 4px del color del estado emocional, padding 18px, sombra suave. Citas textuales en blockquote suave color #666.`;
 
 function buildUserPrompt({ project, periodStart, periodEnd, profiles, previousEvolutions, sprintPulses = [] }) {
-  const profilesTxt = profiles.map(p => `
+  const profilesTxt = profiles.filter(p => p.daysActive >= MIN_DAYS).map(p => `
 === ${p.name} ===
 - Días activos en el proyecto (histórico): ${p.daysActive}
 - Estado en este bimestre:
@@ -276,7 +281,8 @@ function buildProfiles({ tasks, commentsByAuthor, periodStart, periodEnd, daysAc
   for (const [author, msgs] of Object.entries(commentsByAuthor)) {
     const p = init(author);
     p.commentsCount = msgs.length;
-    p.commentsSample = msgs.slice(0, 5).map(m => `#${m.task_id}: ${m.text.slice(0, 200)}`);
+    // La fecha va pegada al id: `verbosidad_sin_cierre` cuenta palabras.
+    p.commentsSample = msgs.slice(0, 5).map(m => `#${m.task_id}[${m.created_at.slice(0, 10)}]: ${m.text.slice(0, 200)}`);
   }
 
   // Promedios del equipo (sobre quienes tocaron tareas)
@@ -345,49 +351,36 @@ export default async function handler(req) {
     return jsonError(e.message, 400, headers);
   }
 
-  const internalSecret = req.headers.get("x-cron-secret");
-  const isInternal = process.env.CRON_SECRET && internalSecret === process.env.CRON_SECRET;
+  const isInternal = secretoValido(req.headers.get("x-cron-secret"), process.env.CRON_SECRET);
   const token = getBearerToken(req);
 
+  // service_role: el límite de uso y la reserva no se tocan con el token del usuario.
+  const admin = createAdminClient();
   let supabase, project;
+  let user = null; // nulo: llamada interna
   try {
     if (isInternal) {
       supabase = createSupabase(null, { admin: true });
       const { data } = await supabase.from("projects").select("*").eq("id", projectId).single();
       project = data;
     } else {
-      const user = await getAuthenticatedUser(token);
+      user = await getAuthenticatedUser(token);
       supabase = createSupabase(token);
       const { project: p } = await assertProjectAccess(supabase, user, projectId, { ownerOnly: true });
       project = p;
-
-      // Validar que el tier tiene el feature 'evolutivo'.
-      const { data: canEvol, error: rpcErr } = await supabase.rpc("project_can_use_evolutivo", { p_project_id: Number(projectId) });
-      if (rpcErr || canEvol !== true) {
-        const err = new Error("Este proyecto no tiene el feature Evolutivo. Requiere plan Pro Power o Enterprise con IA activa.");
-        err.status = 402;
-        throw err;
-      }
-
-      // Rate limit por usuario (H-010). El cap por proyecto ya lo da el gap de 60 días.
-      await enforceRateLimit(supabase, { key: `gen-evolution:${user.id}`, max: 20, windowSeconds: 3600 });
-
-      // Enforce: no se puede generar otro evolutivo antes de 60 días desde
-      // el último (anti-spam / control de costo).
-      const { data: gapData, error: gapErr } = await supabase
-        .rpc("can_generate_evolution", { p_project_id: Number(projectId) })
-        .single();
-      if (!gapErr && gapData && gapData.can_generate === false) {
-        const nextAt = gapData.next_available_at
-          ? new Date(gapData.next_available_at).toISOString().slice(0, 10)
-          : "pronto";
-        const err = new Error(
-          `Ya hay un evolutivo reciente en este proyecto. Para evitar costos repetidos, el próximo se puede generar a partir del ${nextAt} (${gapData.days_remaining || 0} días).`
-        );
-        err.status = 429; // Too Many Requests
-        throw err;
-      }
     }
+
+    // Validar que el tier tiene el feature 'evolutivo'.
+    const { data: canEvol, error: rpcErr } = await supabase.rpc("project_can_use_evolutivo", { p_project_id: Number(projectId) });
+    if (rpcErr || canEvol !== true) {
+      const err = new Error("Este proyecto no tiene el feature Evolutivo. Requiere plan Pro Power o Enterprise con IA activa.");
+      err.status = 402;
+      throw err;
+    }
+
+    // Rate limit por usuario (H-010). El cap por proyecto lo da la reserva de 60 días.
+    if (user) await enforceRateLimit(admin, { key: `gen-evolution:${user.id}`, max: 20, windowSeconds: 3600, estricto: true });
+    if (!admin) throw new Error("falta la clave service_role");
   } catch (err) {
     return jsonError((err.status || 500) < 500 ? err.message : "Error interno del servidor", err.status || 500, headers);
   }
@@ -457,30 +450,95 @@ export default async function handler(req) {
   });
 
   if (!process.env.ANTHROPIC_API_KEY) {
-    return jsonError("ANTHROPIC_API_KEY no esta configurada", 500, headers);
+    console.error("[ia] ANTHROPIC_API_KEY no está configurada");
+    return jsonError("Error interno del servidor", 500, headers);
   }
 
-  // Opus 4.7 con streaming SSE (mismo patrón que el mensual).
-  const anthropicRes = await fetchWithTimeout("https://api.anthropic.com/v1/messages", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-api-key": process.env.ANTHROPIC_API_KEY,
-      "anthropic-version": "2023-06-01",
-    },
-    body: JSON.stringify({
-      model: AI_MODELS.evolution.id,
-      max_tokens: 12000,
-      stream: true,
-      system: [{ type: "text", text: SYSTEM_PROMPT, cache_control: { type: "ephemeral" } }],
-      messages: [{ role: "user", content: userPrompt }],
-    }),
-  // 240 s, no 55: el AbortSignal aborta tambien la LECTURA del stream, asi que
-  // el tope anterior mataba a mitad de generacion justo los informes largos
-  // (este archivo estima 60-120 s). Al cortarse, los tokens ya se pagaron,
-  // el correo no sale y no queda ninguna fila que lo delate. Edge no tiene
-  // maxDuration, asi que el limite real lo pone la plataforma, no nosotros.
-  }, 240000); // streaming LLM: por encima del peor caso medido
+  const NO_DISPONIBLE = "No se pudo generar el evolutivo. Intenta de nuevo en unos minutos.";
+
+  // Un fallo devuelve el turno, así que los intentos que gastaron tokens tienen su
+  // propio tope por dueño: tres al día. Cuenta también todo corte del navegador, aunque
+  // no se conozcan sus tokens: el modelo ya recibió el trabajo.
+  const CORTE_PREVIO = "cancelado antes de la primera respuesta";
+  const CORTE = "cancelado con texto entregado";
+  const { data: fallidas, error: fallidasErr } = await admin.from("uso_ia")
+    .select("detalle, creado_en, tokens_input")
+    .eq("owner_id", project.owner_id)
+    .eq("clase", "evolucion")
+    .eq("estado", "fallido")
+    .gte("creado_en", new Date(Date.now() - 60 * 86_400_000).toISOString());
+  if (fallidasErr) {
+    console.error("[generate-evolution] no se pudieron contar los intentos:", fallidasErr.message);
+    return jsonError(NO_DISPONIBLE, 503, headers);
+  }
+  const ayer = Date.now() - 86_400_000;
+  const conGasto = (f) => f.tokens_input != null || f.detalle === CORTE_PREVIO || f.detalle === CORTE;
+  if ((fallidas || []).filter((f) => conGasto(f) && new Date(f.creado_en).getTime() > ayer).length >= 3) {
+    return jsonError("La generación falló varias veces hoy. Vuelve a intentarlo mañana.", 429, headers);
+  }
+
+  // Turno reservado ANTES de llamar al modelo: 60 días por tablero y sin dobles.
+  const { data: turno, error: turnoErr } = await admin
+    .rpc("reservar_evolucion", { p_project_id: Number(projectId) })
+    .single();
+  if (turnoErr || !turno) {
+    console.error("[generate-evolution] no se pudo reservar el turno:", turnoErr?.message);
+    return jsonError(NO_DISPONIBLE, 503, headers);
+  }
+  if (turno.can_generate === false) {
+    const nextAt = turno.next_available_at
+      ? new Date(turno.next_available_at).toISOString().slice(0, 10)
+      : "pronto";
+    return jsonError(
+      /generandose/.test(turno.reason || "")
+        ? "Ya hay un evolutivo generándose. Espera unos minutos e intenta de nuevo."
+        : `Ya hay un evolutivo reciente en este proyecto. Para evitar costos repetidos, el próximo se puede generar a partir del ${nextAt} (${turno.days_remaining || 0} días).`,
+      429, headers);
+  }
+
+  // Cierra el turno propio: `consumir` cuenta 60 días, `liberar` lo devuelve.
+  const cerrarTurno = async (accion) => {
+    const { error } = await admin.rpc(`${accion}_evolucion`, { p_project_id: Number(projectId), p_reserva: turno.reserva ?? null });
+    if (error) console.error(`[generate-evolution] no se pudo ${accion} el turno:`, error.message);
+  };
+  const uso = { user_id: user?.id ?? null, periodo_inicio: periodStart, periodo_fin: periodEnd };
+  const fallo = async (detalle, tokens = { modelo: AI_MODELS.evolution.id }, accion = "liberar") => {
+    await cerrarTurno(accion);
+    await registrarUsoIa(admin, { ...uso, ...tokens, project_id: Number(projectId), clase: "evolucion", estado: "fallido", detalle });
+  };
+  const senal = senalModelo(req, 240000); // por encima del peor caso medido
+
+  // Opus 5.6 con streaming SSE (mismo patrón que el mensual).
+  let anthropicRes;
+  try {
+    anthropicRes = await fetchWithTimeout("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": process.env.ANTHROPIC_API_KEY,
+        "anthropic-version": "2023-06-01",
+      },
+      body: JSON.stringify({
+        model: AI_MODELS.evolution.id,
+        max_tokens: 20000,
+        thinking: { type: "adaptive" },
+        output_config: { effort: "low" },
+        stream: true,
+        system: [{ type: "text", text: SYSTEM_PROMPT, cache_control: { type: "ephemeral" } }],
+        messages: [{ role: "user", content: userPrompt }],
+      }),
+      // 240 s, no 55: el AbortSignal aborta tambien la LECTURA del stream, asi que
+      // el tope anterior mataba a mitad de generacion justo los informes largos
+      // (este archivo estima 60-120 s). Al cortarse, los tokens ya se pagaron,
+      // el correo no sale y no queda ninguna fila que lo delate. Edge no tiene
+      // maxDuration, asi que el limite real lo pone la plataforma, no nosotros.
+      signal: senal,
+    });
+  } catch (err) {
+    console.error("[generate-evolution] no se pudo contactar al modelo:", err?.message);
+    await fallo(req.signal?.aborted ? CORTE_PREVIO : "sin respuesta del modelo");
+    return jsonError(NO_DISPONIBLE, 502, headers);
+  }
 
   if (!anthropicRes.ok) {
     // #9 — Loguear detalle del proveedor server-side, devolver mensaje genérico al cliente.
@@ -488,78 +546,36 @@ export default async function handler(req) {
       const e = await anthropicRes.json();
       console.error("[generate-evolution] Anthropic error:", anthropicRes.status, JSON.stringify(e));
     } catch { /* ignore */ }
-    return jsonError("No se pudo generar el evolutivo. Intenta de nuevo en unos minutos.", 502, headers);
+    await fallo(`el modelo respondió ${anthropicRes.status}`);
+    return jsonError(NO_DISPONIBLE, 502, headers);
   }
 
-  const reader = anthropicRes.body.getReader();
-  const decoder = new TextDecoder();
-  const encoder = new TextEncoder();
-
-  const htmlStream = new ReadableStream({
-    async start(controller) {
-      let buffer = "";
-      let stopReason = null;
-      let upstreamError = null;
-      // Métricas de uso (H-cost): igual patrón que generate-report.js/monthly.
-      let inputTokens = null;
-      let outputTokens = null;
-      let cacheWriteTokens = 0;
-      let cacheReadTokens = 0;
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split("\n");
-          buffer = lines.pop() || "";
-          for (const line of lines) {
-            if (!line.startsWith("data: ")) continue;
-            const data = line.slice(6).trim();
-            if (data === "[DONE]") continue;
-            try {
-              const evt = JSON.parse(data);
-              if (evt.type === "content_block_delta" && evt.delta?.type === "text_delta") {
-                controller.enqueue(encoder.encode(evt.delta.text));
-              } else if (evt.type === "message_start" && evt.message?.usage) {
-                inputTokens = evt.message.usage.input_tokens;
-                cacheWriteTokens = evt.message.usage.cache_creation_input_tokens || 0;
-                cacheReadTokens = evt.message.usage.cache_read_input_tokens || 0;
-              } else if (evt.type === "message_delta") {
-                if (evt.delta?.stop_reason) stopReason = evt.delta.stop_reason;
-                if (evt.usage?.output_tokens) outputTokens = evt.usage.output_tokens;
-              } else if (evt.type === "error") {
-                upstreamError = new Error(evt.error?.message || "Error del flujo de IA");
-              }
-            } catch { /* keepalive */ }
-          }
-        }
-      } catch (err) {
-        upstreamError = err;
+  const htmlStream = flujoIa(anthropicRes, {
+    modelo: AI_MODELS.evolution.id,
+    senal,
+    sinTexto: "La IA no pudo generar el informe.",
+    async alTerminar(r, enviar) {
+      const truncado = r.stopReason === "max_tokens";
+      if (truncado) enviar("\n<!-- WPLANNER_TRUNCATED: el evolutivo alcanzó max_tokens. -->\n");
+      await cerrarTurno("consumir");
+      // consumir_evolucion ya anotó la generación con la clave del turno: se
+      // completa con lo que produjo el servidor, que es lo que guarda save-evolution.
+      if (turno.reserva) {
+        const { error } = await admin.from("uso_ia")
+          .update({ ...uso, ...r.uso, html: r.texto, detalle: truncado ? "truncado" : null })
+          .eq("clave", turno.reserva);
+        if (error) console.error("[generate-evolution] no se pudo registrar el uso:", error.message);
       }
-      if (upstreamError) {
-        controller.error(upstreamError);
-        return;
-      }
-      if (stopReason === "max_tokens") {
-        controller.enqueue(encoder.encode(
-          "\n<!-- WPLANNER_TRUNCATED: el evolutivo alcanzó max_tokens. -->\n"
-        ));
-      }
-      // Best-effort: no debe tumbar la generación si el cálculo/enqueue falla.
-      try {
-        const costUsd = computeCostUsd(AI_MODELS.evolution.id, {
-          inputTokens, outputTokens, cacheWriteTokens, cacheReadTokens,
-        });
-        controller.enqueue(encoder.encode(embedUsageComment({
-          model: AI_MODELS.evolution.id,
-          tokensInput: inputTokens,
-          tokensOutput: outputTokens,
-          costUsd,
-        })));
-      } catch (e) {
-        console.warn("[generate-evolution] No pude adjuntar métricas de uso:", e?.message);
-      }
-      controller.close();
+      enviar(embedUsageComment({
+        model: r.uso.modelo, tokensInput: r.uso.tokens_input, tokensOutput: r.uso.tokens_output, costUsd: r.uso.cost_usd,
+      }));
+    },
+    // Quien corta con texto ya recibido recupera el turno una vez cada 60 días: así
+    // una conexión caída no cuesta dos meses y repetirlo no regala evolutivos.
+    alFallar: (r, error) => {
+      const corte = r.cancelado && r.hayTexto;
+      const repetido = corte && (fallidas || []).some((f) => f.detalle === CORTE);
+      return fallo(corte ? CORTE : r.cancelado ? CORTE_PREVIO : error.message, r.uso, repetido ? "consumir" : "liberar");
     },
   });
 

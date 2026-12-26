@@ -5,7 +5,7 @@ import { ALL_PLANS, PLAN_CONTACT_EMAIL } from "../../plans";
 // Pantalla de selección de planes (modal a pantalla completa). Lee el catálogo
 // de src/plans.js (ALL_PLANS) y muestra cada plan con sus características.
 //   - currentTier: tier activo del usuario (capacity.tier) → marca "Tu plan".
-//   - onSubscribe(tier): dispara el checkout de Mercado Pago (planes 'buy').
+//   - onSubscribe(tier): dispara el checkout (Wompi; MP de respaldo) (planes 'buy').
 //   - ctaType 'contact' (Enterprise) abre un correo a PLAN_CONTACT_EMAIL.
 // Extraído del monolito (H-002) y cargado con React.lazy para sacarlo del bundle inicial.
 export default function PlanSelectionModal({ currentTier, busy, referralCode, onSubscribe, onClose, wompiOn = false }) {
@@ -132,6 +132,9 @@ export default function PlanSelectionModal({ currentTier, busy, referralCode, on
         .pp-plan-cta-ghost { background: transparent; color: rgba(255,255,255,0.4); border: 1px solid rgba(255,255,255,0.12); cursor: default; }
         .pp-plan-cta:disabled { cursor: default; }
         .pp-plans-foot { text-align: center; font-size: 11.5px; color: rgba(255,255,255,0.4); margin-top: 28px; line-height: 1.6; }
+        .pp-plan-legal { font-size: 11px; line-height: 1.5; color: rgba(255,255,255,0.65); margin: 10px 0 0; }
+        .pp-plan-legal a, .pp-plans-foot a { color: inherit; }
+        .pp-plans-foot { color: rgba(255,255,255,0.68); }
         .pp-plans-ref-badge {
           display: inline-flex; align-items: center; gap: 6px;
           font-size: 10px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
@@ -148,7 +151,7 @@ export default function PlanSelectionModal({ currentTier, busy, referralCode, on
         <div className="pp-plans-eyebrow">Productivity-Plus</div>
         <h2 id={titleId} className="pp-plans-title">Elige tu plan</h2>
         <p className="pp-plans-sub">
-          Desbloquea reportes con IA, pulso del equipo y analítica avanzada.
+          Desbloquea reportes con IA, pulso del equipo y analítica avanzada.{" "}
           {wompiOn
             // ui-ux #1: la rama Wompi ahora incluye "Cancela cuando quieras" con la
             // misma transparencia que tenía la rama MercadoPago. Ambas cobran
@@ -211,6 +214,12 @@ export default function PlanSelectionModal({ currentTier, busy, referralCode, on
                 </ul>
 
                 {renderCta(plan)}
+                {plan.ctaType !== "free" && plan.ctaType !== "contact" && !isCurrent && (
+                  <p className="pp-plan-legal">
+                    Pagas ${fmt(plan.priceCop)} COP cada mes. Se renueva y se cobra automáticamente hasta que canceles. Tienes 5 días hábiles para retractarte.{" "}
+                    <a href="/terminos" target="_blank" rel="noopener">Términos</a> · <a href="https://www.sic.gov.co" target="_blank" rel="noopener">Superintendencia de Industria y Comercio</a>
+                  </p>
+                )}
               </div>
             );
           })}
@@ -218,7 +227,8 @@ export default function PlanSelectionModal({ currentTier, busy, referralCode, on
 
         <div className="pp-plans-foot">
           Los precios se cobran mensualmente. La capacidad de IA y los reportes se activan al confirmarse el pago.<br />
-          ¿Dudas sobre qué plan elegir? Escríbenos a {PLAN_CONTACT_EMAIL}.
+          ¿Dudas sobre qué plan elegir? Escríbenos a {PLAN_CONTACT_EMAIL}.<br />
+          SOFT A TU MEDIDA S.A.S. · NIT 902.072.842-5 · Carrera 19 # 33H-13, Cali, Colombia · <a href="mailto:info@softatumedida.com">info@softatumedida.com</a> · <a href="tel:+573154642460">+57 315 464 2460</a> · <a href="https://www.sic.gov.co" target="_blank" rel="noopener">Superintendencia de Industria y Comercio</a>
         </div>
       </div>
     </div>

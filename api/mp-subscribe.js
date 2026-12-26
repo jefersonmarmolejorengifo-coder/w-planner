@@ -8,14 +8,20 @@
 import {
   applyCors,
   createAdminClient,
+  enforceRateLimit,
   fetchWithTimeout,
   getAuthenticatedUser,
   getBearerToken,
   handleApiError,
+  planVivo,
 } from "./_auth.js";
-import { PLANS, PLAN_CURRENCY, PLAN_FREQUENCY } from "../src/plans.js";
+import { conIntento, conRetirada, esperaPrimerPago, guardarPlan, hubSigueVivo, intentosDe, leerPlan, planAlDia } from "./mp-webhook.js";
+import { PLANS, PLAN_CURRENCY, PLAN_FREQUENCY, wompiActivo } from "../src/plans.js";
 
 export const config = { runtime: "nodejs", maxDuration: 30 };
+
+const EN_ESPERA = "ya autorizaste un pago y Mercado Pago lo está confirmando. Tu plan se activa solo cuando llegue; si en 24 horas no ha llegado, podrás intentarlo otra vez.";
+const YA_TIENE_PLAN = "ya tienes un plan que se cobra por Soft a Tu Medida y así pagarías dos. Primero cancélalo desde su panel: conservas los días que ya pagaste y puedes comprar este enseguida.";
 
 // Helpers locales: _auth.js no exporta assertNonNull, así que la inlineo aquí
 // de forma defensiva si no existiera.
@@ -34,6 +40,8 @@ export default async function handler(req, res) {
   applyCors(req, res);
   if (req.method === "OPTIONS") return res.status(200).end();
   if (req.method !== "POST") return res.status(405).json({ error: "Method not allowed" });
+  // Con Wompi activo solo llega aquí una pestaña con la versión anterior de la app.
+  if (wompiActivo(process.env)) return res.status(409).json({ error: "Recarga la página para pagar" });
 
   try {
     const { tier, referral_code: referralCodeFromBody } = req.body || {};
@@ -53,6 +61,18 @@ export default async function handler(req, res) {
     // falta la service_role no podríamos registrar el pending y el usuario pagaría
     // quedando sin upgrade. Fail-closed: 503 antes de iniciar el cobro.
     const admin = ensure(createAdminClient(), "Supabase admin no esta configurado", 503);
+
+    await enforceRateLimit(admin, { key: `mp-subscribe:${user.id}`, max: 10, windowSeconds: 3600 });
+
+    // Sin saber qué plan tiene no se puede registrar el intento sin pisarlo: si la
+    // lectura falla, lanza. Cuenta cualquier autorización suya, no solo la última.
+    // Con una suscripción viva en el Hub no se abre otra aquí; cancelada y con días, sí.
+    const impedimento = async (fila) => {
+      if (intentosDe(fila?.metadata).some(esperaPrimerPago)) return EN_ESPERA;
+      return (await hubSigueVivo(admin, user.id, fila, { enPausa: true })) ? YA_TIENE_PLAN : null;
+    };
+    const antes = await impedimento(await leerPlan(admin, user.id));
+    if (antes) return res.status(409).json({ error: antes });
 
     // ── Resolución del referral_code ──────────────────────────────────────────
     // Precedencia: body del request (frontend lo envía si capturó ?ref= vía
@@ -151,7 +171,7 @@ export default async function handler(req, res) {
     const mpData = await mpRes.json().catch(() => ({}));
     if (!mpRes.ok) {
       console.error("[mp-subscribe] MP error:", mpData);
-      return res.status(502).json({ error: "Mercado Pago rechazó la suscripción", details: mpData });
+      return res.status(502).json({ error: "Mercado Pago rechazó la suscripción" });
     }
 
     // Guarda el preapproval_id como pending en users_premium para reconciliar
@@ -159,42 +179,33 @@ export default async function handler(req, res) {
     // #2 — Chequear el error: si el registro pending no se pudo guardar, no
     // iniciar el cobro. El usuario pagaría sin que tengamos registro del intento,
     // dificultando la reconciliación. Coherente con H-019 (fail-closed antes del cobro).
-    // OJO: este upsert NO puede pisar un plan ya activo. Antes escribia
-    // siempre tier:'free', status:'pending' y reemplazaba metadata entera, asi
-    // que un usuario con plan vigente que solo iniciaba el checkout de otro
-    // plan perdia el suyo en el acto — y si abandonaba el pago, para siempre
-    // (el acceso exige status='active'). Ademas, reemplazar metadata borraba
-    // hub_evento_id y rompia el matching de reembolsos del Hub.
-    const { data: filaActual } = await admin
-      .from("users_premium")
-      .select("tier, status, metadata")
-      .eq("user_id", user.id)
-      .maybeSingle();
-
-    const tienePlanVivo = filaActual && filaActual.status === "active" && filaActual.tier && filaActual.tier !== "free";
-
-    const filaPendiente = tienePlanVivo
-      ? {
-          // Plan vigente: solo se anota el intento, sin tocar tier ni status.
-          user_id: user.id,
-          mp_preapproval_id: mpData.id,
-          mp_payer_email: user.email,
-          metadata: { ...(filaActual.metadata || {}), target_tier: tier },
-        }
-      : {
-          user_id: user.id,
-          tier: "free",          // se promueve a 'pro_*' cuando llegue el webhook
-          status: "pending",
-          mp_preapproval_id: mpData.id,
-          mp_payer_email: user.email,
-          metadata: { ...(filaActual?.metadata || {}), target_tier: tier },
-        };
-
-    const { error: pendingUpsertErr } = await admin
-      .from("users_premium")
-      .upsert(filaPendiente, { onConflict: "user_id" });
-    if (pendingUpsertErr) {
-      console.error("[mp-subscribe] upsert users_premium pending falló:", pendingUpsertErr.message);
+    // OJO: abrir el checkout NO puede tocar un plan vivo: ni activo, ni de baja o
+    // en pausa con días pagados. Ahí solo se anota el intento; tampoco se cambia
+    // mp_preapproval_id, o la baja de la suscripción que de verdad lo sostiene no
+    // se reconocería. El webhook fija el id al aprobarse el primer pago.
+    // Se vuelve a leer: durante la llamada a MP pudo entrar un cobro, también del Hub, o
+    // autorizarse otro pago. Sin init_point, el recién creado no se puede autorizar.
+    const real = await leerPlan(admin, user.id);
+    const ahora = await impedimento(real);
+    if (ahora) return res.status(409).json({ error: ahora });
+    const filaActual = planAlDia(real);
+    const id = String(mpData.id);
+    const metadata = {
+      ...conIntento(filaActual?.metadata, id, { id, tier, creado_en: new Date().toISOString() }),
+      target_tier: tier,
+    };
+    try {
+      await guardarPlan(admin, user.id, filaActual, planVivo(filaActual)
+        ? { metadata }
+        : {
+            tier: "free",          // se promueve a 'pro_*' cuando llegue el webhook
+            status: "pending",
+            mp_preapproval_id: id,
+            mp_payer_email: user.email,
+            metadata: conRetirada(metadata, filaActual?.mp_preapproval_id, id, "anterior"),
+          });
+    } catch (e) {
+      console.error("[mp-subscribe] no se pudo registrar el intento:", e?.message);
       return res.status(500).json({ error: "No se pudo registrar la suscripción. Intenta de nuevo." });
     }
 

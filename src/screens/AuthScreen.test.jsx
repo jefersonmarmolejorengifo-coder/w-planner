@@ -244,12 +244,15 @@ describe('AuthScreen — verificación del código (paso code)', () => {
   });
 
   it('cooldown de reenvío: deshabilitado y cuenta regresiva; se habilita al pasar 60s incluso si la pestaña estuvo en segundo plano', async () => {
-    // shouldAdvanceTime: true evita que el polling interno de
-    // findBy/waitFor de testing-library (que usa setTimeout real) se cuelgue
-    // esperando un timer que los fake timers nunca disparan solos.
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    // Reloj congelado (sin shouldAdvanceTime): el cooldown arranca exactamente en
+    // t=0 aunque la carga sea lenta. findBy/waitFor no sirven con el reloj
+    // parado, así que el envío se resuelve con act() y se consulta con getBy.
+    vi.useFakeTimers();
     vi.setSystemTime(0);
-    await llegarAPasoCode();
+    await montarAuthScreen();
+    fireEvent.change(screen.getByLabelText('Correo electrónico'), { target: { value: 'persona@empresa.com' } });
+    await act(async () => { fireEvent.submit(getForm()); });
+    screen.getByLabelText('Código de acceso');
 
     const getBotonReenviar = () => screen.getByRole('button', { name: /Reenviar|Verificando que eres una persona/ });
     expect(getBotonReenviar().textContent).toContain('Reenviar en 60 s');

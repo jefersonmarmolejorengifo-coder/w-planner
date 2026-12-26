@@ -1,6 +1,7 @@
 import {
   applyCors,
   assertProjectAccess,
+  createAdminClient,
   createSupabase,
   enforceRateLimit,
   fetchWithTimeout,
@@ -10,7 +11,7 @@ import {
   handleApiError,
 } from "./_auth.js";
 import { getResendConfig } from "./_email.js";
-import { escapeHtml, layout, heading, paragraph, ctaButton, infoBox } from "./_email-brand.js";
+import { escapeHtml, layout, heading, paragraph, ctaButton, infoBox, SITE_URL } from "./_email-brand.js";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -36,7 +37,7 @@ export function buildInviteEmailHtml({ projectName, inviteCode, inviteUrl }) {
     title: `Invitación a ${safeProjectName}`,
     preheader: `Te invitaron a colaborar en ${safeProjectName} en Productivity-Plus`,
     contentHtml,
-    footerNote: "Recibes este correo porque alguien te invitó a un proyecto en Productivity-Plus.",
+    footerNote: `Recibes este correo porque alguien te invitó a un proyecto en Productivity-Plus. Usamos tu correo solo para enviarte esta invitación. Responsable: SOFT A TU MEDIDA S.A.S. <a href="${SITE_URL}/tratamiento-datos">Política de datos</a>`,
   });
 }
 
@@ -56,7 +57,7 @@ export default async function handler(req, res) {
     const { project } = await assertProjectAccess(supabase, user, projectId, { ownerOnly: true });
 
     // Rate limit: 30 invitaciones/hora por usuario (H-010).
-    await enforceRateLimit(supabase, { key: `invite:${user.id}`, max: 30, windowSeconds: 3600 });
+    await enforceRateLimit(createAdminClient(), { key: `invite:${user.id}`, max: 30, windowSeconds: 3600, estricto: true });
 
     const inviteUrl = `${getAppBaseUrl()}/app?join=${encodeURIComponent(project.invite_code)}`;
     const projectNameText = project.name || "Productivity-Plus";
@@ -83,7 +84,8 @@ export default async function handler(req, res) {
 
     if (!resendRes.ok) {
       const err = await resendRes.json().catch(() => ({}));
-      return res.status(500).json({ error: err.message || 'Error enviando invitación' });
+      console.error('[invite] Resend:', resendRes.status, err.message);
+      return res.status(500).json({ error: 'No se pudo enviar la invitación. Intenta de nuevo en unos minutos.' });
     }
 
     return res.status(200).json({ ok: true });

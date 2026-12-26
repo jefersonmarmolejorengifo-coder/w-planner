@@ -18,6 +18,7 @@
 import {
   applyCors,
   createAdminClient,
+  enforceRateLimit,
   getBearerToken,
   getAuthenticatedUser,
   handleApiError,
@@ -60,6 +61,7 @@ export default async function handler(req, res) {
     if (!admin) {
       return res.status(503).json({ error: "Supabase admin no está configurado" });
     }
+    await enforceRateLimit(admin, { key: `capture-referral:${user.id}`, max: 20, windowSeconds: 3600 });
 
     // ON CONFLICT DO NOTHING: si ya existe un referral para este user, se ignora.
     // La tabla user_referrals tiene user_id como PK, así que ignoreDuplicates

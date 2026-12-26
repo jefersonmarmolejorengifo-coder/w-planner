@@ -17,11 +17,11 @@ export const faqs = [
   },
   {
     q: '¿Cómo funcionan los reportes con IA?',
-    a: 'La IA analiza las tareas, estados, responsables y avance que ya tienes en el tablero, y redacta un informe claro con lo que importa: qué está atascado, qué riesgos hay, cómo priorizar el backlog y cuánto aportó cada persona. Puedes generarlo cuando quieras o programarlo para que llegue por correo.',
+    a: 'La IA analiza las tareas, estados, responsables y avance que ya tienes en el tablero, y redacta un informe claro con lo que importa: qué está atascado, qué riesgos hay, cómo priorizar el backlog y cuánto aportó cada persona. Los programas y llegan por correo. El reporte evolutivo lo generas desde su pestaña.',
   },
   {
     q: '¿Los datos de mi equipo son privados?',
-    a: 'Sí. Cada equipo trabaja aislado por proyecto y los datos viven detrás de tu cuenta, no en páginas públicas. Solo entra quien tú invitas.',
+    a: 'Sí. Cada equipo trabaja aislado por proyecto y los datos viven detrás de tu cuenta, no en páginas públicas. Solo entra quien tú invitas. Si usas la IA o los informes programados, el contenido del tablero se envía a Anthropic, nuestro proveedor de IA, para generar los informes y las respuestas del chat.',
   },
   {
     q: '¿Puedo empezar gratis?',
@@ -41,6 +41,6 @@ export const faqs = [
   },
   {
     q: '¿Funciona para equipos remotos?',
-    a: 'Sí. Es una aplicación web, así que cada persona entra desde su navegador. Incluye presencia en tiempo real para ver quién está en el tablero y retros anónimas para tomar el pulso del equipo a distancia.',
+    a: 'Sí. Es una aplicación web, así que cada persona entra desde su navegador. Incluye presencia en tiempo real para ver quién está en el tablero y retros de equipo para tomar el pulso del equipo a distancia.',
   },
 ];

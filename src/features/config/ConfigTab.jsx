@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { supabase } from "../../supabaseClient";
 import { getAuthJsonHeaders } from "../../lib/authHeaders";
+import { tomarSesion } from "../../lib/sesion";
 import { ConfigSection } from "../../lib/ConfigSection";
 import RoleAssignmentSection from "../../RoleAssignmentSection";
 import DimensionEditor from "./DimensionEditor";
@@ -122,6 +123,7 @@ export default function ConfigTab({ participants, setParticipants, indicators, s
       return;
     }
     setGenerating(true);
+    const sigue = tomarSesion();
     setReportMsg("Generando reporte con IA... esto puede tomar 30 segundos.");
     if (!project?.id) {
       setReportMsg("Error: no hay proyecto activo.");
@@ -196,6 +198,7 @@ export default function ConfigTab({ participants, setParticipants, indicators, s
       // last_sent es la marca que el cron lee (api/cron.js:29) para no volver a
       // enviar. Si no se graba, el informe puede salir otra vez solo y el
       // cliente lo recibe duplicado: hay que decirlo, no callarlo.
+      if (!sigue()) return;
       const { data: marked, error: markErr } = await supabase.from('email_config')
         .update({ last_sent: new Date().toISOString() })
         .eq('project_id', project.id)

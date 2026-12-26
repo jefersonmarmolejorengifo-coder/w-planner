@@ -309,7 +309,7 @@ export default function PremiumPanel({ projectId }) {
           <div style={{ flex: 1 }}>
             <div style={{ fontSize: 15, fontWeight: 700 }}>Plan {capacity.display_name}</div>
             <div style={{ fontSize: 12, opacity: 0.85 }}>
-              Estado: <b>{status}</b> · IA: <b>{capacity.ia_current}/{capacity.ia_max}</b> proyectos · Total: <b>{capacity.total_current}/{capacity.total_max}</b>
+              Estado: <b>{{ active: "activo", past_due: "pago pendiente", pending: "pendiente", cancelled: "cancelado", free: "gratis" }[status] ?? status}</b> · IA: <b>{capacity.ia_current}/{capacity.ia_max}</b> proyectos · Total: <b>{capacity.total_current}/{capacity.total_max}</b>
             </div>
           </div>
         </div>

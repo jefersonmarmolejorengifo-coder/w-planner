@@ -151,7 +151,7 @@ export default function PlanSelectionModal({ currentTier, busy, referralCode, on
         <div className="pp-plans-eyebrow">Productivity-Plus</div>
         <h2 id={titleId} className="pp-plans-title">Elige tu plan</h2>
         <p className="pp-plans-sub">
-          Desbloquea reportes con IA, pulso del equipo y analítica avanzada.
+          Desbloquea reportes con IA, pulso del equipo y analítica avanzada.{" "}
           {wompiOn
             // ui-ux #1: la rama Wompi ahora incluye "Cancela cuando quieras" con la
             // misma transparencia que tenía la rama MercadoPago. Ambas cobran

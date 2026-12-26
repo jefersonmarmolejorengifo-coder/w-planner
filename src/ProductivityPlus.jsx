@@ -242,7 +242,7 @@ function getProcessorLabel(rawVia) {
   return 'Mercado Pago'; // default: MP o valor desconocido/ausente
 }
 
-function BillingReturnOverlay() {
+function BillingReturnOverlay({ oculto }) {
   const [state, setState] = useState(() =>
     new URLSearchParams(window.location.search).get("billing") === "return" ? "checking" : "hidden"); // hidden | checking | success | pending
   const [planName, setPlanName] = useState("");
@@ -278,7 +278,8 @@ function BillingReturnOverlay() {
     return () => { cancelled = true; };
   }, []);
 
-  if (state === "hidden") return null;
+  // Mientras falte aceptar los textos, esta capa taparía la pantalla de aceptación.
+  if (state === "hidden" || oculto) return null;
 
   const close = () => {
     // Limpia ?billing=return y recarga para refrescar capacidad/plan en la app.
@@ -668,7 +669,7 @@ function AppDeSesion({ usuario }) {
 
   return (
     <>
-      <BillingReturnOverlay />
+      <BillingReturnOverlay oculto={!!porAceptar} />
 
       {showProjectLanding && !loading && (
         <ProjectLandingScreen

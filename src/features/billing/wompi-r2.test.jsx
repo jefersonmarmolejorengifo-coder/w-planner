@@ -63,7 +63,9 @@ describe.each(FALLOS)('comprobación previa: %s', (_n, falla) => {
     expect(assign).not.toHaveBeenCalled();
     expect(red).toEqual([PORTAL]);
     expect(toast).toHaveBeenCalledTimes(1);
-    expect(toast).toHaveBeenCalledWith(expect.stringMatching(/no abrimos el pago|No se pudo iniciar el pago/), { type: 'error' });
+    expect(toast.mock.calls[0][0]).toMatch(/no abrimos el pago|No se pudo iniciar el pago/);
+    // El fallo pasajero nunca deja el aviso fijo; por el `catch` el campo ni viaja.
+    expect({ fijo: false, ...toast.mock.calls[0][1] }).toEqual({ type: 'error', fijo: false });
     expect(errores.mock.calls.flat().join(' ')).toContain('[PlansLauncher]');
 
     responder = SIRVE;
@@ -91,7 +93,7 @@ describe('Reintentar', () => {
   it('si entre tanto hay una de Mercado Pago viva, manda a cancelarla y no ofrece reintentar', async () => {
     responder = () => r(200, { mp_viva: true });
     fireEvent.click(await reintentar());
-    await waitFor(() => expect(toast).toHaveBeenLastCalledWith(expect.stringMatching(/Mercado Pago.*cancélala/), { type: 'error' }));
+    await waitFor(() => expect(toast).toHaveBeenLastCalledWith(expect.stringMatching(/Mercado Pago.*cancélala/), { type: 'error', fijo: true }));
     await calma();
     expect(screen.queryByRole('button', { name: 'Reintentar' })).toBeNull();
     expect(assign).not.toHaveBeenCalled();

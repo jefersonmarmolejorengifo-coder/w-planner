@@ -4,7 +4,8 @@
  * API pública:
  *   <ToastProvider>…</ToastProvider>   — envuelve el árbol en main.jsx
  *   const toast = useToast()            — hook para disparar toasts
- *   toast(mensaje, { type })            — type: 'info' | 'success' | 'error'  (default 'info')
+ *   toast(mensaje, { type, fijo })      — type: 'info' | 'success' | 'error'  (default 'info')
+ *                                         fijo: no se cierra solo (instrucciones largas)
  *
  * Accesibilidad:
  *   - Contenedor con role="status" aria-live="polite" para info/success
@@ -127,10 +128,11 @@ export function ToastProvider({ children }) {
     setItems(prev => prev.filter(t => t.id !== id));
   }, []);
 
-  const toast = useCallback((message, { type = "info" } = {}) => {
+  const toast = useCallback((message, { type = "info", fijo = false } = {}) => {
     if (desmontado.current) return;
     const id = ++counter.current;
     setItems(prev => [...prev, { id, message, type }]);
+    if (fijo) return;
     const delay = AUTO_DISMISS[type] ?? 4000;
     const timer = setTimeout(() => {
       timers.current.delete(timer);

@@ -22,8 +22,8 @@ const hub = (meta = {}, extra = {}) => ({ tier: 'pro_power', status: 'active', m
 const MP_COBRA = /suscripción en Mercado Pago que puede seguir cobrándote/;
 const HUB_COBRA = /suscripción (en pausa en|de) Soft a Tu Medida/;
 
-async function pintar({ tier, fila, vivas }) {
-  estado.cap = cap(tier); estado.fila = fila;
+async function pintar({ tier, fila, vivas, status = 'active' }) {
+  estado.cap = { ...cap(tier), status }; estado.fila = fila;
   vi.stubGlobal('fetch', vi.fn(async () => { if (!vivas) throw new TypeError('sin red'); return { json: async () => vivas }; }));
   const { container } = render(<PremiumPanel projectId={1} />);
   await screen.findByText(/^Plan /);
@@ -107,5 +107,12 @@ describe('QA 5: lo cancelado no es lo vigente', () => {
     const p = await pintar({ tier: 'pro_solo', fila: bajaMp, vivas: { mp_viva: false, hub_viva: false } });
     expect(p.texto()).toMatch(/Cancelaste tu plan: lo conservas hasta el/);
     expect(p.botones()).toEqual([]);
+  });
+});
+
+describe('B1: el estado del plan se lee en español', () => {
+  it.each([['active', 'activo'], ['past_due', 'pago pendiente'], ['pending', 'pendiente'], ['cancelled', 'cancelado'], ['en_revision', 'en_revision']])('%s → %s', async (status, visto) => {
+    const p = await pintar({ tier: 'pro_power', fila: hub(), vivas: { mp_viva: false, hub_viva: true }, status });
+    expect(p.texto()).toContain(`Estado: ${visto} ·`);
   });
 });

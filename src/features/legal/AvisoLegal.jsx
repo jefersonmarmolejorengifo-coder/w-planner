@@ -2,10 +2,12 @@ import { useEffect, useRef, useState } from "react";
 
 // Aviso previo del cambio de textos legales. No bloquea; se recuerda al cerrarlo.
 const CLAVE = "pp_aviso_legal_2027_01";
+const RIGEN = Date.parse("2027-01-10T00:00:00-05:00"); // desde ese día el aviso ya no aplica
 const enlace = { color: "#4dd8e8", textDecoration: "underline" };
 
 export default function AvisoLegal() {
   const [visible, setVisible] = useState(() => {
+    if (Date.now() >= RIGEN) return false;
     try { return !localStorage.getItem(CLAVE); } catch { return true; }
   });
   const ref = useRef(null);

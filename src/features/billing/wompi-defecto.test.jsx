@@ -74,7 +74,7 @@ describe(`${VAR} ausente y algo falla: mensaje, registro y nunca Mercado Pago`, 
     responde(cuerpo, status);
     await abrir(); elegir();
     await waitFor(() => expect(toast).toHaveBeenCalled());
-    expect(toast.mock.calls[0][1]).toEqual({ type: 'error' });
+    expect({ fijo: false, ...toast.mock.calls[0][1] }).toEqual({ type: 'error', fijo: false });
     expect(errores.mock.calls.flat().join(' ')).toContain('[PlansLauncher]');
     expect(assign).not.toHaveBeenCalled();
     expect(red).toEqual(['/api/subscription-portal']);

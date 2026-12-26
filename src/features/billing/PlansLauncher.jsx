@@ -81,7 +81,7 @@ export default function PlansLauncher({ variant = "header", cuenta }) {
           setBusy(false);
           toast(mp_viva === true
             ? 'Ya tienes una suscripción por Mercado Pago. Primero cancélala desde tu plan: en la pantalla de tus proyectos (botón ↩ si estás en un tablero), toca «Ver o cancelar mi plan». Luego vuelve a comprar.'
-            : 'No pudimos comprobar tus suscripciones, así que no abrimos el pago. Intenta de nuevo.', { type: 'error' });
+            : 'No pudimos comprobar tus suscripciones, así que no abrimos el pago. Intenta de nuevo.', { type: 'error', fijo: mp_viva === true });
           return;
         }
 

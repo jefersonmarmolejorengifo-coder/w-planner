@@ -492,3 +492,48 @@ it('la carga de tareas de A que llega tarde no cambia el tablero ni el usuario d
     usuarioActivoA: activo().includes('Persona A'),
   }).toEqual({ tareaDeA: false, tareaDeB: true, usuarioActivoA: false });
 });
+
+describe('M3: regreso del pago (?billing=return)', () => {
+  const capa = () => screen.queryByText(/Confirmando tu pago|Suscripción activada|Tu pago se está procesando/);
+  const volver = () => {
+    window.history.replaceState({}, '', '/app/?billing=return&via=wompi');
+    h.usuario = { id: 'A', email: 'a@qa.test', user_metadata: { full_name: 'Ana Prueba' } };
+    h.respuestas.user_ia_capacity = () => ({ data: { tier: 'pro_solo', status: 'active', display_name: 'Pro' }, error: null });
+    montar();
+  };
+
+  it('sin aceptación vigente se ve la aceptación; tras aceptar sale el resultado y «Continuar» no queda atrapado', async () => {
+    h.respuestas.aceptar_textos_legales = () => si();
+    volver();
+    await waitFor(() => expect(titulo()).not.toBeNull());
+    await pausa();
+    expect(capa()).toBeNull();
+    expect(screen.getByRole('dialog').contains(document.activeElement)).toBe(true);
+    casillas().forEach((c) => fireEvent.click(c));
+    h.respuestas.mi_aceptacion_legal = () => si();
+    fireEvent.click(enviar());
+    const continuar = await screen.findByRole('button', { name: 'Continuar' });
+    expect(titulo()).toBeNull();
+    expect(screen.queryByText('¡Suscripción activada!')).not.toBeNull();
+    continuar.focus();
+    expect(document.activeElement).toBe(continuar);
+    // false = una trampa de foco se comió el Tab.
+    expect(fireEvent.keyDown(continuar, { key: 'Tab' })).toBe(true);
+  });
+
+  it('si no se pudo consultar la aceptación, «Reintentar» no queda tapado', async () => {
+    h.respuestas.mi_aceptacion_legal = () => ({ data: null, error: { message: 'Failed to fetch' } });
+    volver();
+    await screen.findByRole('button', { name: 'Reintentar' });
+    await pausa();
+    expect(capa()).toBeNull();
+  });
+
+  it('con aceptación vigente el resultado del pago sale como antes', async () => {
+    h.respuestas.mi_aceptacion_legal = () => si();
+    volver();
+    await screen.findByText('¡Suscripción activada!');
+    expect(screen.queryByRole('button', { name: 'Continuar' })).not.toBeNull();
+    expect(titulo()).toBeNull();
+  });
+});

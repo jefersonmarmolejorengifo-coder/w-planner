@@ -36,6 +36,7 @@ describe('PlansLauncher con el pago del Hub encendido', () => {
     await comprar();
     await waitFor(() => expect(toast).toHaveBeenCalled());
     expect(toast.mock.calls[0][0]).toMatch(/Mercado Pago.*cancélala desde tu plan/);
+    expect(toast.mock.calls[0][1]).toEqual({ type: 'error', fijo: true });
     expect(assign).not.toHaveBeenCalled();
   });
 
@@ -50,6 +51,7 @@ describe('PlansLauncher con el pago del Hub encendido', () => {
     await comprar();
     await waitFor(() => expect(toast).toHaveBeenCalled());
     expect(toast.mock.calls[0][0]).toMatch(/[Ii]ntenta de nuevo/);
+    expect(toast.mock.calls[0][1].fijo).not.toBe(true);
     expect(assign).not.toHaveBeenCalled();
   });
 
@@ -80,7 +82,7 @@ describe('PlansLauncher con el pago del Hub encendido', () => {
     await comprar();
     await waitFor(() => expect(toast.mock.calls.length + assign.mock.calls.length).toBeGreaterThan(0));
     expect(assign).not.toHaveBeenCalled();
-    expect(toast.mock.calls[0][1]).toEqual({ type: 'error' });
+    expect(toast.mock.calls[0][1]).toEqual({ type: 'error', fijo: false });
     expect(registro).toHaveBeenCalled();
   });
 });

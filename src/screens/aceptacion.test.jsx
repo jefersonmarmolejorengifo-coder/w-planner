@@ -515,6 +515,7 @@ describe('M3: regreso del pago (?billing=return)', () => {
     const continuar = await screen.findByRole('button', { name: 'Continuar' });
     expect(titulo()).toBeNull();
     expect(screen.queryByText('¡Suscripción activada!')).not.toBeNull();
+    await pausa(); // React retira la escucha del diálogo anterior justo después de pintar.
     continuar.focus();
     expect(document.activeElement).toBe(continuar);
     // false = una trampa de foco se comió el Tab.
